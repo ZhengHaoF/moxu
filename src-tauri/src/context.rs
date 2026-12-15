@@ -1,0 +1,255 @@
+use crate::models::*;
+
+pub struct BuiltPrompt {
+    pub system: String,
+    pub user: String,
+    pub items: Vec<ContextItem>,
+}
+
+pub fn split_paragraphs(content: &str) -> Vec<String> {
+    content
+        .split('\n')
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect()
+}
+
+fn brief(s: &str, max_chars: usize) -> String {
+    let count = s.chars().count();
+    let mut out: String = s.chars().take(max_chars).collect();
+    if count > max_chars {
+        out.push('…');
+    }
+    out
+}
+
+fn tag_class_for(key: &str) -> &'static str {
+    match key {
+        "char" => "char",
+        "place" => "place",
+        "item" => "item",
+        "faction" => "faction",
+        _ => "other",
+    }
+}
+
+/// Assemble the prompt sent to the model. Also returns a compact list of the
+/// context that was actually included, so the draft sheet can display it.
+pub fn build(
+    project: &Project,
+    chapter: &Chapter,
+    prev: Option<&ChapterMeta>,
+    types: &[SettingType],
+    items: &[SettingItem],
+    app: &AppSettings,
+    action: &str,
+    para_index: Option<usize>,
+    instruction: Option<&str>,
+) -> BuiltPrompt {
+    let mut ctx_items: Vec<ContextItem> = Vec::new();
+    if app.auto_context {
+        for t in types {
+            let group: Vec<&SettingItem> = items.iter().filter(|i| i.type_key == t.key).collect();
+            if group.is_empty() {
+                continue;
+            }
+            let text = group
+                .iter()
+                .take(6)
+                .map(|i| format!("{} · {}", i.name, brief(&i.description, 36)))
+                .collect::<Vec<_>>()
+                .join("；");
+            ctx_items.push(ContextItem {
+                tag: t.label.clone(),
+                tag_class: tag_class_for(&t.key).to_string(),
+                text,
+            });
+        }
+    }
+    if let Some(p) = prev {
+        if !p.summary.trim().is_empty() {
+            ctx_items.push(ContextItem {
+                tag: "前情".into(),
+                tag_class: "sum".into(),
+                text: format!("第 {} 章摘要：{}", p.idx, p.summary.trim()),
+            });
+        }
+    }
+
+    let mut system = format!(
+        "你是一位中文小说写作助手，正在协助作者创作长篇小说《{}》。",
+        project.title
+    );
+    if !ctx_items.is_empty() {
+        system.push_str("\n\n【世界观设定】\n");
+        for it in &ctx_items {
+            system.push_str(&format!("- {}：{}\n", it.tag, it.text));
+        }
+    }
+    if !app.style_preset.trim().is_empty() {
+        system.push_str(&format!("\n文风偏好：{}。\n", app.style_preset.trim()));
+    }
+    system.push_str(
+        "\n写作规则：\n1. 只输出小说正文，不要解释、标题、序号或 Markdown 标记。\n2. 保持与原文一致的人称、时态与文风。",
+    );
+
+    let paras = split_paragraphs(&chapter.content);
+    let instr = instruction.unwrap_or("").trim();
+    let instr_line = if instr.is_empty() {
+        String::new()
+    } else {
+        format!("\n作者补充要求：{}", instr)
+    };
+
+    let user = match action {
+        "续写" => {
+            let body = match para_index {
+                Some(i) if i < paras.len() => paras[..=i].join("\n\n"),
+                _ => paras.join("\n\n"),
+            };
+            let body = if body.is_empty() {
+                "（本章正文为空，请依据设定直接开始写本章开头）".to_string()
+            } else {
+                body
+            };
+            format!(
+                "【当前正文】\n{}\n\n【任务】接着上文续写约 200～400 字，只输出续写内容，不要重复原文。{}",
+                body, instr_line
+            )
+        }
+        "扩写" => {
+            let target = target_paragraph(&paras, para_index);
+            format!(
+                "【需要扩写的段落】\n{}\n\n【任务】扩写这一段：展开细节、环境与心理描写，保持原有情节。只输出扩写后的段落，不要复述原段落。{}",
+                target, instr_line
+            )
+        }
+        "润色" => {
+            let target = target_paragraph(&paras, para_index);
+            format!(
+                "【需要润色的段落】\n{}\n\n【任务】润色这一段：只改表达，不改意思，贴合文风偏好。只输出修改后的段落，不要复述原段落。{}",
+                target, instr_line
+            )
+        }
+        "改写" => {
+            let target = target_paragraph(&paras, para_index);
+            format!(
+                "【需要改写的段落】\n{}\n\n【任务】改写这一段：可调整视角、语气或长度，但保留核心情节。只输出改写后的段落，不要复述原段落。{}",
+                target, instr_line
+            )
+        }
+        "问一句" => {
+            let q = if instr.is_empty() {
+                "请分析当前章节的情节、人物动机与伏笔，并给出写作建议。"
+            } else {
+                instr
+            };
+            format!(
+                "【当前章节正文】\n{}\n\n【作者的问题】\n{}\n\n请结合已给出的设定与正文回答，简洁具体，不要写入正文。",
+                paras.join("\n\n"),
+                q
+            )
+        }
+        _ => format!(
+            "【当前正文】\n{}\n\n【任务】{} {}",
+            paras.join("\n\n"),
+            action,
+            instr_line
+        ),
+    };
+
+    BuiltPrompt {
+        system,
+        user,
+        items: ctx_items,
+    }
+}
+
+fn target_paragraph(paras: &[String], para_index: Option<usize>) -> String {
+    match para_index {
+        Some(i) if i < paras.len() => paras[i].clone(),
+        _ => paras.last().cloned().unwrap_or_default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app() -> AppSettings {
+        AppSettings {
+            llm_base_url: String::new(),
+            llm_model: String::new(),
+            llm_temperature: 0.8,
+            llm_max_tokens: 2048,
+            style_preset: "冷硬 · 短句".into(),
+            auto_context: true,
+            auto_summary: true,
+            api_key_set: true,
+            api_key_masked: String::new(),
+        }
+    }
+
+    fn sample() -> (Project, Chapter, Vec<SettingType>, Vec<SettingItem>) {
+        let project = Project {
+            id: 1,
+            title: "雪满弓刀".into(),
+            author: String::new(),
+            status: String::new(),
+        };
+        let chapter = Chapter {
+            id: 1,
+            project_id: 1,
+            idx: 1,
+            title: "雪夜渡口".into(),
+            summary: String::new(),
+            status: "done".into(),
+            content: "第一段。\n\n第二段。".into(),
+            word_count: 8,
+        };
+        let types = vec![SettingType {
+            key: "char".into(),
+            label: "角色".into(),
+        }];
+        let items = vec![SettingItem {
+            id: 1,
+            type_key: "char".into(),
+            name: "谢无咎".into(),
+            ava: "谢".into(),
+            description: "落魄剑客".into(),
+            meta: vec![],
+        }];
+        (project, chapter, types, items)
+    }
+
+    #[test]
+    fn polish_prompt_uses_target_paragraph_only() {
+        let (project, chapter, types, items) = sample();
+        let built = build(&project, &chapter, None, &types, &items, &app(), "润色", Some(1), None);
+        assert!(built.system.contains("雪满弓刀"));
+        assert!(built.system.contains("谢无咎"));
+        assert!(built.system.contains("冷硬 · 短句"));
+        assert!(built.user.contains("第二段。"));
+        assert!(!built.user.contains("第一段"));
+        assert_eq!(built.items.len(), 1);
+    }
+
+    #[test]
+    fn continue_prompt_cuts_at_selected_paragraph_and_keeps_instruction() {
+        let (project, chapter, types, items) = sample();
+        let built = build(
+            &project,
+            &chapter,
+            None,
+            &types,
+            &items,
+            &app(),
+            "续写",
+            Some(0),
+            Some("写紧张一点"),
+        );
+        assert!(built.user.contains("第一段"));
+        assert!(!built.user.contains("第二段"));
+        assert!(built.user.contains("写紧张一点"));
+    }
+}

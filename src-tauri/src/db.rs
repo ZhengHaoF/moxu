@@ -1,0 +1,840 @@
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rusqlite::{params, Connection};
+use serde_json::Value;
+
+use crate::models::*;
+
+pub fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+pub fn word_count(s: &str) -> i64 {
+    s.chars().filter(|c| !c.is_whitespace()).count() as i64
+}
+
+const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS projects (
+  id INTEGER PRIMARY KEY,
+  title TEXT NOT NULL,
+  author TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT '长篇 · 连载中',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS chapters (
+  id INTEGER PRIMARY KEY,
+  project_id INTEGER NOT NULL,
+  idx INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  summary TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'todo',
+  content TEXT NOT NULL DEFAULT '',
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS setting_types (
+  key TEXT PRIMARY KEY,
+  label TEXT NOT NULL,
+  sort INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS setting_items (
+  id INTEGER PRIMARY KEY,
+  project_id INTEGER NOT NULL DEFAULT 1,
+  type_key TEXT NOT NULL,
+  name TEXT NOT NULL,
+  ava TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  meta TEXT NOT NULL DEFAULT '[]',
+  sort INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+"#;
+
+const DEFAULT_SETTINGS: &[(&str, &str)] = &[
+    ("llm_base_url", ""),
+    ("llm_api_key", ""),
+    ("llm_model", ""),
+    ("llm_temperature", "0.8"),
+    ("llm_max_tokens", "2048"),
+    ("style_preset", "冷硬 · 短句"),
+    ("auto_context", "1"),
+    ("auto_summary", "1"),
+];
+
+pub fn open_and_init(path: &Path) -> Result<Connection, String> {
+    let conn = Connection::open(path).map_err(|e| e.to_string())?;
+    conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")
+        .map_err(|e| e.to_string())?;
+    conn.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
+    seed_if_empty(&conn)?;
+    for (k, v) in DEFAULT_SETTINGS {
+        conn.execute(
+            "INSERT OR IGNORE INTO app_settings (key, value) VALUES (?1, ?2)",
+            params![k, v],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    apply_dev_seed(&conn)?;
+    Ok(conn)
+}
+
+fn seed_if_empty(conn: &Connection) -> Result<(), String> {
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM projects", [], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    if count > 0 {
+        return Ok(());
+    }
+    let now = now_ms();
+    conn.execute(
+        "INSERT INTO projects (id, title, author, status, created_at, updated_at)
+         VALUES (1, ?1, ?2, ?3, ?4, ?4)",
+        params!["雪满弓刀", "", "长篇 · 连载中", now],
+    )
+    .map_err(|e| e.to_string())?;
+
+    let chapters: [(&str, &str, &str, &str); 5] = [
+        (
+            "雪夜渡口",
+            "done",
+            "渡口的风停了。\n\n谢无咎把斗笠往下压了压，看河面上最后一条渡船靠岸。船头的老艄公直起腰喊了一声，声音被雪吞掉一半：「客官，再往前就没有渡口了。」\n\n「我知道。」他说。\n\n雪落在旧蓑衣上，落一层，化一层。三年前他也是从这条路上离开的，那时雪还没有这么大，河上也没有这么多灯。\n\n渡船解了缆绳，艄公没有再多看他一眼。谢无咎在渡口石阶上站了一会儿，从怀里摸出半块冷饼，掰碎了，喂给石阶下那只瘦得见骨的橘猫。\n\n猫吃完，抬头看了他一眼，蹿进雪里去了。他望着猫消失的方向，忽然想起很多年前，也有人这样喂过他。",
+            "谢无咎归乡，在渡口喂猫，对岸亮起一盏灯",
+        ),
+        (
+            "灯下故人",
+            "draft",
+            "雪下了一夜。\n\n谢无咎推开酒肆的门，风雪灌进来，他眯了眯眼。\n\n柜台后头的人没有抬头，只说了一句：「坐吧，酒温着。」\n\n他愣了一下。这句话，三年前有人说过。",
+            "酒肆避雪，旧识认出残铁剑",
+        ),
+        ("旧债", "todo", "", "灯的主人现身，债主浮出水面"),
+        ("雪盲", "todo", "", ""),
+        ("河灯", "todo", "", ""),
+    ];
+
+    for (i, (title, status, content, summary)) in chapters.iter().enumerate() {
+        conn.execute(
+            "INSERT INTO chapters (project_id, idx, title, summary, status, content, updated_at)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)",
+            params![(i + 1) as i64, title, summary, status, content, now],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    let types: [(&str, &str, i64); 4] = [
+        ("char", "角色", 1),
+        ("place", "地点", 2),
+        ("item", "物品", 3),
+        ("faction", "势力", 4),
+    ];
+    for (key, label, sort) in types {
+        conn.execute(
+            "INSERT INTO setting_types (key, label, sort) VALUES (?1, ?2, ?3)",
+            params![key, label, sort],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    let items: [(&str, &str, &str, &str, &str, &str); 6] = [
+        ("char", "谢无咎", "谢", "落魄剑客，三年前离乡。寡言，左手虎口有旧伤，惯用一把无鞘的残铁剑。", r#"["本章出场","最近：第 1 章","别名：阿咎"]"#, "1"),
+        ("char", "阿蘅", "蘅", "渡口酒肆掌柜，知晓谢无咎的旧事。说话慢，总在擦同一只杯子。", r#"["最近：第 2 章","别名：无"]"#, "2"),
+        ("place", "渡口", "渡", "故事起点。冬季封渡，只余一条乌篷船。石阶下常有一只橘猫。", r#"["本章出场","别名：南津渡"]"#, "3"),
+        ("item", "残铁剑", "剑", "无鞘，剑身七缺。剑柄缠布已发黑，是谢无咎亡师所遗。", r#"["状态：随身"]"#, "4"),
+        ("faction", "债主", "债", "身份未明。与谢无咎有一笔旧债，对岸那盏灯疑似其所留。", r#"["最近：第 3 章（计划中）"]"#, "5"),
+        ("item", "灯", "灯", "对岸石阶尽头的一盏油灯，雪夜不灭。无人认领，亦无人吹灭。", r#"["伏笔：未回收"]"#, "6"),
+    ];
+    for (type_key, name, ava, desc, meta, sort) in items {
+        conn.execute(
+            "INSERT INTO setting_items (project_id, type_key, name, ava, description, meta, sort, updated_at)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![type_key, name, ava, desc, meta, sort.parse::<i64>().unwrap_or(0), now],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Load a local-only dev config for the test model so the app works out of
+/// the box in development, without committing any credential. The config is
+/// embedded by build.rs from `dev.local.json` for debug builds only.
+fn apply_dev_seed(conn: &Connection) -> Result<(), String> {
+    let key: String = conn
+        .query_row("SELECT value FROM app_settings WHERE key = 'llm_api_key'", [], |r| r.get(0))
+        .unwrap_or_default();
+    let base: String = conn
+        .query_row("SELECT value FROM app_settings WHERE key = 'llm_base_url'", [], |r| r.get(0))
+        .unwrap_or_default();
+    if !key.trim().is_empty() || !base.trim().is_empty() {
+        return Ok(());
+    }
+    let raw = match option_env!("MOXU_DEV_CONFIG") {
+        Some(s) if !s.trim().is_empty() => s.to_string(),
+        _ => return Ok(()),
+    };
+    let Ok(v) = serde_json::from_str::<Value>(&raw) else {
+        return Ok(());
+    };
+    let pairs = [
+        ("llm_base_url", v.get("baseUrl").and_then(|x| x.as_str()).unwrap_or("")),
+        ("llm_api_key", v.get("apiKey").and_then(|x| x.as_str()).unwrap_or("")),
+        ("llm_model", v.get("model").and_then(|x| x.as_str()).unwrap_or("")),
+    ];
+    for (k, val) in pairs {
+        if val.is_empty() {
+            continue;
+        }
+        conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![k, val],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    if let Some(t) = v.get("temperature").and_then(|x| x.as_f64()) {
+        conn.execute("UPDATE app_settings SET value = ?1 WHERE key = 'llm_temperature'", params![t.to_string()])
+            .map_err(|e| e.to_string())?;
+    }
+    if let Some(m) = v.get("maxTokens").and_then(|x| x.as_u64()) {
+        conn.execute("UPDATE app_settings SET value = ?1 WHERE key = 'llm_max_tokens'", params![m.to_string()])
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/* ---------- projects / chapters ---------- */
+
+pub fn get_overview(conn: &Connection, project_id: i64) -> Result<Overview, String> {
+    let project = conn
+        .query_row(
+            "SELECT id, title, author, status FROM projects WHERE id = ?1",
+            params![project_id],
+            |r| {
+                Ok(Project {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    author: r.get(2)?,
+                    status: r.get(3)?,
+                })
+            },
+        )
+        .map_err(|_| "作品不存在".to_string())?;
+
+    let mut stmt = conn
+        .prepare("SELECT id, idx, title, summary, status, content FROM chapters WHERE project_id = ?1 ORDER BY idx ASC")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![project.id], |r| {
+            let content: String = r.get(5)?;
+            Ok(ChapterMeta {
+                id: r.get(0)?,
+                idx: r.get(1)?,
+                title: r.get(2)?,
+                summary: r.get(3)?,
+                status: r.get(4)?,
+                word_count: word_count(&content),
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    let mut chapters = Vec::new();
+    for c in rows {
+        chapters.push(c.map_err(|e| e.to_string())?);
+    }
+    let total_words = chapters.iter().map(|c| c.word_count).sum();
+    Ok(Overview {
+        project,
+        chapters,
+        total_words,
+    })
+}
+
+pub fn get_chapter(conn: &Connection, id: i64) -> Result<Chapter, String> {
+    conn.query_row(
+        "SELECT id, project_id, idx, title, summary, status, content FROM chapters WHERE id = ?1",
+        params![id],
+        |r| {
+            let content: String = r.get(6)?;
+            Ok(Chapter {
+                id: r.get(0)?,
+                project_id: r.get(1)?,
+                idx: r.get(2)?,
+                title: r.get(3)?,
+                summary: r.get(4)?,
+                status: r.get(5)?,
+                word_count: word_count(&content),
+                content,
+            })
+        },
+    )
+    .map_err(|e| format!("读取章节失败：{e}"))
+}
+
+/* ---------- projects ---------- */
+
+pub fn list_projects(conn: &Connection) -> Result<Vec<ProjectSummary>, String> {
+    use std::collections::HashMap;
+
+    let mut stmt = conn
+        .prepare("SELECT id, title, author, status, updated_at FROM projects ORDER BY updated_at DESC, id DESC")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(ProjectSummary {
+                id: r.get(0)?,
+                title: r.get(1)?,
+                author: r.get(2)?,
+                status: r.get(3)?,
+                updated_at: r.get(4)?,
+                chapter_count: 0,
+                total_words: 0,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    let mut list = Vec::new();
+    for p in rows {
+        list.push(p.map_err(|e| e.to_string())?);
+    }
+
+    let mut totals: HashMap<i64, (i64, i64)> = HashMap::new();
+    let mut cstmt = conn
+        .prepare("SELECT project_id, content FROM chapters")
+        .map_err(|e| e.to_string())?;
+    let crows = cstmt
+        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+        .map_err(|e| e.to_string())?;
+    for row in crows {
+        let (pid, content) = row.map_err(|e| e.to_string())?;
+        let entry = totals.entry(pid).or_insert((0, 0));
+        entry.0 += 1;
+        entry.1 += word_count(&content);
+    }
+    for p in &mut list {
+        if let Some((count, words)) = totals.get(&p.id) {
+            p.chapter_count = *count;
+            p.total_words = *words;
+        }
+    }
+    Ok(list)
+}
+
+pub fn create_project(conn: &Connection, title: &str, author: &str) -> Result<Project, String> {
+    let title = title.trim();
+    let author = author.trim();
+    if title.is_empty() {
+        return Err("书名不能为空".into());
+    }
+    if title.chars().count() > 30 {
+        return Err("书名最多 30 个字".into());
+    }
+    let now = now_ms();
+    conn.execute(
+        "INSERT INTO projects (title, author, status, created_at, updated_at) VALUES (?1, ?2, '连载中', ?3, ?3)",
+        params![title, author, now],
+    )
+    .map_err(|e| format!("创建小说失败：{e}"))?;
+    let id = conn.last_insert_rowid();
+    conn.execute(
+        "INSERT INTO chapters (project_id, idx, title, summary, status, content, updated_at) VALUES (?1, 1, '开篇', '', 'todo', '', ?2)",
+        params![id, now],
+    )
+    .map_err(|e| format!("创建章节失败：{e}"))?;
+    Ok(Project {
+        id,
+        title: title.to_string(),
+        author: author.to_string(),
+        status: "连载中".into(),
+    })
+}
+
+pub fn update_project(conn: &Connection, id: i64, title: &str, author: &str) -> Result<Project, String> {
+    let title = title.trim();
+    let author = author.trim();
+    if title.is_empty() {
+        return Err("书名不能为空".into());
+    }
+    if title.chars().count() > 30 {
+        return Err("书名最多 30 个字".into());
+    }
+    let changed = conn
+        .execute(
+            "UPDATE projects SET title = ?1, author = ?2, updated_at = ?3 WHERE id = ?4",
+            params![title, author, now_ms(), id],
+        )
+        .map_err(|e| e.to_string())?;
+    if changed == 0 {
+        return Err("作品不存在".into());
+    }
+    let status: String = conn
+        .query_row("SELECT status FROM projects WHERE id = ?1", params![id], |r| r.get(0))
+        .unwrap_or_default();
+    Ok(Project {
+        id,
+        title: title.to_string(),
+        author: author.to_string(),
+        status,
+    })
+}
+
+pub fn delete_project(conn: &Connection, id: i64) -> Result<(), String> {
+    conn.execute("DELETE FROM setting_items WHERE project_id = ?1", params![id])
+        .map_err(|e| e.to_string())?;
+    conn.execute("DELETE FROM chapters WHERE project_id = ?1", params![id])
+        .map_err(|e| e.to_string())?;
+    conn.execute("DELETE FROM projects WHERE id = ?1", params![id])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn save_chapter_content(conn: &Connection, id: i64, content: &str) -> Result<i64, String> {
+    let now = now_ms();
+    conn.execute(
+        "UPDATE chapters SET content = ?1, updated_at = ?2 WHERE id = ?3",
+        params![content, now, id],
+    )
+    .map_err(|e| format!("保存失败：{e}"))?;
+    conn.execute(
+        "UPDATE projects SET updated_at = ?1 WHERE id = (SELECT project_id FROM chapters WHERE id = ?2)",
+        params![now, id],
+    )
+    .ok();
+    Ok(word_count(content))
+}
+
+pub fn create_chapter(conn: &Connection, project_id: i64, title: &str) -> Result<Chapter, String> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err("章节标题不能为空".into());
+    }
+    let next_idx: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(idx), 0) + 1 FROM chapters WHERE project_id = ?1",
+            params![project_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    let now = now_ms();
+    conn.execute(
+        "INSERT INTO chapters (project_id, idx, title, summary, status, content, updated_at)
+         VALUES (?1, ?2, ?3, '', 'todo', '', ?4)",
+        params![project_id, next_idx, title, now],
+    )
+    .map_err(|e| format!("新建章节失败：{e}"))?;
+    let id = conn.last_insert_rowid();
+    get_chapter(conn, id)
+}
+
+/* ---------- setting types ---------- */
+
+pub fn list_setting_types(conn: &Connection) -> Result<Vec<SettingType>, String> {
+    let mut stmt = conn
+        .prepare("SELECT key, label FROM setting_types ORDER BY sort ASC, rowid ASC")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(SettingType {
+                key: r.get(0)?,
+                label: r.get(1)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for t in rows {
+        out.push(t.map_err(|e| e.to_string())?);
+    }
+    Ok(out)
+}
+
+pub fn add_setting_type(conn: &Connection, label: &str) -> Result<SettingType, String> {
+    let label = label.trim();
+    if label.is_empty() {
+        return Err("分类名称不能为空".into());
+    }
+    if label.chars().count() > 8 {
+        return Err("分类名称最多 8 个字".into());
+    }
+    let exists: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM setting_types WHERE label = ?1",
+            params![label],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if exists > 0 {
+        return Err("该分类已存在".into());
+    }
+    let sort: i64 = conn
+        .query_row("SELECT COALESCE(MAX(sort), 0) + 1 FROM setting_types", [], |r| r.get(0))
+        .unwrap_or(1);
+    let key = format!("t_{}", now_ms());
+    conn.execute(
+        "INSERT INTO setting_types (key, label, sort) VALUES (?1, ?2, ?3)",
+        params![key, label, sort],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(SettingType { key, label: label.to_string() })
+}
+
+pub fn delete_setting_type(conn: &Connection, key: &str) -> Result<(), String> {
+    conn.execute("DELETE FROM setting_items WHERE type_key = ?1", params![key])
+        .map_err(|e| e.to_string())?;
+    conn.execute("DELETE FROM setting_types WHERE key = ?1", params![key])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/* ---------- setting items ---------- */
+
+fn parse_meta(raw: &str) -> Vec<String> {
+    serde_json::from_str::<Vec<String>>(raw).unwrap_or_default()
+}
+
+pub fn list_setting_items(conn: &Connection, project_id: i64) -> Result<Vec<SettingItem>, String> {
+    let mut stmt = conn
+        .prepare("SELECT id, type_key, name, ava, description, meta FROM setting_items WHERE project_id = ?1 ORDER BY sort ASC, id ASC")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![project_id], |r| {
+            let meta_raw: String = r.get(5)?;
+            Ok(SettingItem {
+                id: r.get(0)?,
+                type_key: r.get(1)?,
+                name: r.get(2)?,
+                ava: r.get(3)?,
+                description: r.get(4)?,
+                meta: parse_meta(&meta_raw),
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for it in rows {
+        out.push(it.map_err(|e| e.to_string())?);
+    }
+    Ok(out)
+}
+
+fn first_char(s: &str) -> String {
+    s.trim().chars().take(1).collect()
+}
+
+pub fn add_setting_item(
+    conn: &Connection,
+    project_id: i64,
+    type_key: &str,
+    name: &str,
+    description: &str,
+) -> Result<SettingItem, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("名称不能为空".into());
+    }
+    let type_ok: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM setting_types WHERE key = ?1",
+            params![type_key],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if type_ok == 0 {
+        return Err("分类不存在".into());
+    }
+    let dup: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM setting_items WHERE name = ?1 AND project_id = ?2",
+            params![name, project_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if dup > 0 {
+        return Err("同名设定已存在".into());
+    }
+    let sort: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(sort), 0) + 1 FROM setting_items WHERE project_id = ?1",
+            params![project_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(1);
+    let desc = if description.trim().is_empty() {
+        "（暂无描述）".to_string()
+    } else {
+        description.trim().to_string()
+    };
+    conn.execute(
+        "INSERT INTO setting_items (project_id, type_key, name, ava, description, meta, sort, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, '[]', ?6, ?7)",
+        params![project_id, type_key, name, first_char(name), desc, sort, now_ms()],
+    )
+    .map_err(|e| format!("保存失败：{e}"))?;
+    let id = conn.last_insert_rowid();
+    Ok(SettingItem {
+        id,
+        type_key: type_key.to_string(),
+        name: name.to_string(),
+        ava: first_char(name),
+        description: desc,
+        meta: vec![],
+    })
+}
+
+pub fn update_setting_item(
+    conn: &Connection,
+    id: i64,
+    type_key: &str,
+    name: &str,
+    description: &str,
+) -> Result<SettingItem, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("名称不能为空".into());
+    }
+    let project_id: i64 = conn
+        .query_row(
+            "SELECT project_id FROM setting_items WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .map_err(|_| "设定不存在".to_string())?;
+    let dup: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM setting_items WHERE name = ?1 AND project_id = ?2 AND id <> ?3",
+            params![name, project_id, id],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if dup > 0 {
+        return Err("同名设定已存在".into());
+    }
+    let desc = if description.trim().is_empty() {
+        "（暂无描述）".to_string()
+    } else {
+        description.trim().to_string()
+    };
+    let changed = conn
+        .execute(
+            "UPDATE setting_items SET type_key = ?1, name = ?2, ava = ?3, description = ?4, updated_at = ?5 WHERE id = ?6",
+            params![type_key, name, first_char(name), desc, now_ms(), id],
+        )
+        .map_err(|e| format!("保存失败：{e}"))?;
+    if changed == 0 {
+        return Err("设定不存在".into());
+    }
+    let meta_raw: String = conn
+        .query_row("SELECT meta FROM setting_items WHERE id = ?1", params![id], |r| r.get(0))
+        .unwrap_or_else(|_| "[]".into());
+    Ok(SettingItem {
+        id,
+        type_key: type_key.to_string(),
+        name: name.to_string(),
+        ava: first_char(name),
+        description: desc,
+        meta: parse_meta(&meta_raw),
+    })
+}
+
+pub fn delete_setting_item(conn: &Connection, id: i64) -> Result<(), String> {
+    conn.execute("DELETE FROM setting_items WHERE id = ?1", params![id])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/* ---------- app settings ---------- */
+
+pub fn raw_setting(conn: &Connection, key: &str) -> Option<String> {
+    conn.query_row(
+        "SELECT value FROM app_settings WHERE key = ?1",
+        params![key],
+        |r| r.get::<_, String>(0),
+    )
+    .ok()
+}
+
+pub fn set_app_setting(conn: &Connection, key: &str, value: &str) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn mask_key(key: &str) -> String {
+    let key = key.trim();
+    if key.is_empty() {
+        return String::new();
+    }
+    let tail: String = key.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
+    format!("sk-••••••{tail}")
+}
+
+pub fn load_app_settings(conn: &Connection) -> Result<AppSettings, String> {
+    let get = |k: &str| raw_setting(conn, k).unwrap_or_default();
+    let api_key = get("llm_api_key");
+    let temperature = get("llm_temperature").parse::<f64>().unwrap_or(0.8);
+    let max_tokens = get("llm_max_tokens").parse::<u32>().unwrap_or(2048);
+    Ok(AppSettings {
+        llm_base_url: get("llm_base_url"),
+        llm_model: get("llm_model"),
+        llm_temperature: temperature,
+        llm_max_tokens: max_tokens,
+        style_preset: get("style_preset"),
+        auto_context: get("auto_context") == "1",
+        auto_summary: get("auto_summary") == "1",
+        api_key_set: !api_key.trim().is_empty(),
+        api_key_masked: mask_key(&api_key),
+    })
+}
+
+pub fn export_book(conn: &Connection, project_id: i64, format: &str) -> Result<(String, String), String> {
+    let project: Project = conn
+        .query_row(
+            "SELECT id, title, author, status FROM projects WHERE id = ?1",
+            params![project_id],
+            |r| {
+                Ok(Project {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    author: r.get(2)?,
+                    status: r.get(3)?,
+                })
+            },
+        )
+        .map_err(|e| format!("读取作品失败：{e}"))?;
+    let mut stmt = conn
+        .prepare("SELECT idx, title, content FROM chapters WHERE project_id = ?1 ORDER BY idx ASC")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![project_id], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+        })
+        .map_err(|e| e.to_string())?;
+
+    let is_md = format != "txt";
+    let mut out = String::new();
+    if is_md {
+        out.push_str(&format!("# {}\n\n", project.title));
+    } else {
+        out.push_str(&format!("{}\n\n", project.title));
+    }
+    for row in rows {
+        let (idx, title, content) = row.map_err(|e| e.to_string())?;
+        if is_md {
+            out.push_str(&format!("## 第 {idx} 章 {title}\n\n"));
+        } else {
+            out.push_str(&format!("第 {idx} 章 {title}\n\n"));
+        }
+        if content.trim().is_empty() {
+            out.push_str("（本章暂无正文）\n\n");
+        } else {
+            out.push_str(content.trim());
+            out.push_str("\n\n");
+        }
+    }
+    Ok((out, project.title))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_db() -> (Connection, std::path::PathBuf) {
+        let mut p = std::env::temp_dir();
+        p.push(format!(
+            "moxu-test-{}-{}.db",
+            now_ms(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let conn = open_and_init(&p).expect("init db");
+        (conn, p)
+    }
+
+    #[test]
+    fn seed_and_overview() {
+        let (conn, path) = temp_db();
+        let ov = get_overview(&conn, 1).unwrap();
+        assert_eq!(ov.project.title, "雪满弓刀");
+        assert_eq!(ov.chapters.len(), 5);
+        assert!(ov.chapters[0].word_count > 100);
+        assert!(ov.total_words > 0);
+        let types = list_setting_types(&conn).unwrap();
+        assert_eq!(types.len(), 4);
+        let items = list_setting_items(&conn, 1).unwrap();
+        assert_eq!(items.len(), 6);
+        assert_eq!(items[0].name, "谢无咎");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn setting_type_and_item_crud() {
+        let (conn, path) = temp_db();
+        let t = add_setting_type(&conn, "事件").unwrap();
+        let it = add_setting_item(&conn, 1, &t.key, "渡口夜谈", "").unwrap();
+        assert_eq!(it.ava, "渡");
+        let upd = update_setting_item(&conn, it.id, &t.key, "渡口夜话", "改过的描述").unwrap();
+        assert_eq!(upd.name, "渡口夜话");
+        assert_eq!(upd.description, "改过的描述");
+        assert!(add_setting_item(&conn, 1, &t.key, "渡口夜话", "").is_err());
+        delete_setting_type(&conn, &t.key).unwrap();
+        assert!(list_setting_items(&conn, 1)
+            .unwrap()
+            .iter()
+            .all(|i| i.type_key != t.key));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn save_chapter_and_export() {
+        let (conn, path) = temp_db();
+        let ov = get_overview(&conn, 1).unwrap();
+        let ch1 = get_chapter(&conn, ov.chapters[0].id).unwrap();
+        let wc = save_chapter_content(&conn, ch1.id, "第一段。\n\n第二段。").unwrap();
+        assert_eq!(wc, 8);
+        let created = create_chapter(&conn, ov.project.id, "新章").unwrap();
+        assert_eq!(created.idx, 6);
+        let (text, title) = export_book(&conn, ov.project.id, "txt").unwrap();
+        assert_eq!(title, "雪满弓刀");
+        assert!(text.contains("第一段"));
+        assert!(text.contains("新章"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn project_crud() {
+        let (conn, path) = temp_db();
+        let before = list_projects(&conn).unwrap();
+        assert_eq!(before.len(), 1);
+        let created = create_project(&conn, "新书", "作者甲").unwrap();
+        assert_eq!(created.title, "新书");
+        let list = list_projects(&conn).unwrap();
+        assert_eq!(list.len(), 2);
+        let summary = list.iter().find(|p| p.id == created.id).unwrap();
+        assert_eq!(summary.chapter_count, 1);
+        assert_eq!(summary.total_words, 0);
+        // new project has its own chapter and setting namespace
+        let ov = get_overview(&conn, created.id).unwrap();
+        assert_eq!(ov.chapters.len(), 1);
+        assert_eq!(ov.chapters[0].title, "开篇");
+        assert!(list_setting_items(&conn, created.id).unwrap().is_empty());
+        assert_eq!(list_setting_items(&conn, 1).unwrap().len(), 6);
+        let updated = update_project(&conn, created.id, "新书改名", "").unwrap();
+        assert_eq!(updated.title, "新书改名");
+        assert_eq!(updated.author, "");
+        assert!(create_project(&conn, "  ", "").is_err());
+        delete_project(&conn, created.id).unwrap();
+        assert_eq!(list_projects(&conn).unwrap().len(), 1);
+        let _ = std::fs::remove_file(&path);
+    }
+}

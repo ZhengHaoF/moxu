@@ -1,0 +1,67 @@
+mod commands;
+mod context;
+mod db;
+mod llm;
+mod models;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+
+use rusqlite::Connection;
+use tauri::Manager;
+
+pub struct AppState {
+    pub db: Mutex<Connection>,
+    pub db_path: PathBuf,
+    pub http: reqwest::Client,
+    pub streams: Mutex<HashMap<String, Arc<AtomicBool>>>,
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let dir = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&dir)?;
+            let db_path = dir.join("moxu.db");
+            let conn = db::open_and_init(&db_path)?;
+            let http = reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(15))
+                .build()?;
+            app.manage(AppState {
+                db: Mutex::new(conn),
+                db_path,
+                http,
+                streams: Mutex::new(HashMap::new()),
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::list_projects,
+            commands::create_project,
+            commands::update_project,
+            commands::delete_project,
+            commands::get_overview,
+            commands::get_chapter,
+            commands::save_chapter_content,
+            commands::create_chapter,
+            commands::list_setting_types,
+            commands::add_setting_type,
+            commands::delete_setting_type,
+            commands::list_setting_items,
+            commands::add_setting_item,
+            commands::update_setting_item,
+            commands::delete_setting_item,
+            commands::get_app_settings,
+            commands::list_models,
+            commands::set_app_setting,
+            commands::export_book,
+            commands::backup_db,
+            commands::stream_draft,
+            commands::cancel_stream,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

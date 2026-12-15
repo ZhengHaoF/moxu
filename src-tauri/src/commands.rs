@@ -1,0 +1,352 @@
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use tauri::ipc::Channel;
+use tauri::State;
+
+use crate::context;
+use crate::db;
+use crate::llm;
+use crate::models::*;
+use crate::AppState;
+
+/* ---------- projects ---------- */
+
+#[tauri::command]
+pub fn list_projects(state: State<'_, AppState>) -> Result<Vec<ProjectSummary>, String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::list_projects(&conn)
+}
+
+#[tauri::command]
+pub fn create_project(
+    state: State<'_, AppState>,
+    title: String,
+    author: String,
+) -> Result<Project, String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::create_project(&conn, &title, &author)
+}
+
+#[tauri::command]
+pub fn update_project(
+    state: State<'_, AppState>,
+    project_id: i64,
+    title: String,
+    author: String,
+) -> Result<Project, String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::update_project(&conn, project_id, &title, &author)
+}
+
+#[tauri::command]
+pub fn delete_project(state: State<'_, AppState>, project_id: i64) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::delete_project(&conn, project_id)
+}
+
+/* ---------- chapters ---------- */
+
+#[tauri::command]
+pub fn get_overview(state: State<'_, AppState>, project_id: i64) -> Result<Overview, String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::get_overview(&conn, project_id)
+}
+
+#[tauri::command]
+pub fn get_chapter(state: State<'_, AppState>, chapter_id: i64) -> Result<Chapter, String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::get_chapter(&conn, chapter_id)
+}
+
+#[tauri::command]
+pub fn save_chapter_content(
+    state: State<'_, AppState>,
+    chapter_id: i64,
+    content: String,
+) -> Result<i64, String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::save_chapter_content(&conn, chapter_id, &content)
+}
+
+#[tauri::command]
+pub fn create_chapter(
+    state: State<'_, AppState>,
+    project_id: i64,
+    title: String,
+) -> Result<Chapter, String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::create_chapter(&conn, project_id, &title)
+}
+
+/* ---------- setting types ---------- */
+
+#[tauri::command]
+pub fn list_setting_types(state: State<'_, AppState>) -> Result<Vec<SettingType>, String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::list_setting_types(&conn)
+}
+
+#[tauri::command]
+pub fn add_setting_type(state: State<'_, AppState>, label: String) -> Result<SettingType, String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::add_setting_type(&conn, &label)
+}
+
+#[tauri::command]
+pub fn delete_setting_type(state: State<'_, AppState>, key: String) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::delete_setting_type(&conn, &key)
+}
+
+/* ---------- setting items ---------- */
+
+#[tauri::command]
+pub fn list_setting_items(state: State<'_, AppState>, project_id: i64) -> Result<Vec<SettingItem>, String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::list_setting_items(&conn, project_id)
+}
+
+#[tauri::command]
+pub fn add_setting_item(
+    state: State<'_, AppState>,
+    project_id: i64,
+    type_key: String,
+    name: String,
+    description: String,
+) -> Result<SettingItem, String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::add_setting_item(&conn, project_id, &type_key, &name, &description)
+}
+
+#[tauri::command]
+pub fn update_setting_item(
+    state: State<'_, AppState>,
+    id: i64,
+    type_key: String,
+    name: String,
+    description: String,
+) -> Result<SettingItem, String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::update_setting_item(&conn, id, &type_key, &name, &description)
+}
+
+#[tauri::command]
+pub fn delete_setting_item(state: State<'_, AppState>, id: i64) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::delete_setting_item(&conn, id)
+}
+
+/* ---------- app settings ---------- */
+
+#[tauri::command]
+pub fn get_app_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::load_app_settings(&conn)
+}
+
+#[tauri::command]
+pub async fn list_models(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    let (base_url, api_key) = {
+        let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+        (
+            db::raw_setting(&conn, "llm_base_url").unwrap_or_default(),
+            db::raw_setting(&conn, "llm_api_key").unwrap_or_default(),
+        )
+    };
+    if base_url.trim().is_empty() {
+        return Err("请先填写接口地址".into());
+    }
+    llm::fetch_models(&state.http, &base_url, &api_key).await
+}
+
+#[tauri::command]
+pub fn set_app_setting(
+    state: State<'_, AppState>,
+    key: String,
+    value: String,
+) -> Result<AppSettings, String> {
+    let allowed = [
+        "llm_base_url",
+        "llm_api_key",
+        "llm_model",
+        "llm_temperature",
+        "llm_max_tokens",
+        "style_preset",
+        "auto_context",
+        "auto_summary",
+    ];
+    if !allowed.contains(&key.as_str()) {
+        return Err("未知设置项".into());
+    }
+    let value = value.trim().to_string();
+    match key.as_str() {
+        "llm_temperature" => {
+            let t: f64 = value.parse().map_err(|_| "温度需为 0~2 的数字".to_string())?;
+            if !(0.0..=2.0).contains(&t) {
+                return Err("温度需在 0~2 之间".into());
+            }
+        }
+        "llm_max_tokens" => {
+            let n: u32 = value.parse().map_err(|_| "最大输出需为整数".to_string())?;
+            if !(64..=32768).contains(&n) {
+                return Err("最大输出需在 64~32768 之间".into());
+            }
+        }
+        "auto_context" | "auto_summary" => {
+            if value != "0" && value != "1" {
+                return Err("开关值无效".into());
+            }
+        }
+        _ => {}
+    }
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::set_app_setting(&conn, &key, &value)?;
+    db::load_app_settings(&conn)
+}
+
+/* ---------- export / backup ---------- */
+
+fn timestamp_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
+#[tauri::command]
+pub fn export_book(
+    state: State<'_, AppState>,
+    project_id: i64,
+    format: String,
+) -> Result<String, String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    let (content, title) = db::export_book(&conn, project_id, &format)?;
+    let dir = state
+        .db_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("exports");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("创建导出目录失败：{e}"))?;
+    let ext = if format == "txt" { "txt" } else { "md" };
+    let safe_title: String = title
+        .chars()
+        .filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .collect();
+    let path = dir.join(format!("{safe_title}-{}.{ext}", timestamp_ms()));
+    std::fs::write(&path, content.as_bytes()).map_err(|e| format!("写入失败：{e}"))?;
+    Ok(path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub fn backup_db(state: State<'_, AppState>) -> Result<String, String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    let dir = state
+        .db_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("backups");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("创建备份目录失败：{e}"))?;
+    let path = dir.join(format!("moxu-backup-{}.db", timestamp_ms()));
+    std::fs::copy(&state.db_path, &path).map_err(|e| format!("备份失败：{e}"))?;
+    Ok(path.to_string_lossy().to_string())
+}
+
+/* ---------- streaming draft ---------- */
+
+#[tauri::command]
+pub async fn stream_draft(
+    state: State<'_, AppState>,
+    req: DraftRequest,
+    on_event: Channel<StreamEvent>,
+) -> Result<(), String> {
+    // Read everything we need from SQLite before releasing the lock (the
+    // guard must not be held across `.await`).
+    let (built, base_url, api_key, model, temperature, max_tokens) = {
+        let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+        let chapter = db::get_chapter(&conn, req.chapter_id)?;
+        let overview = db::get_overview(&conn, chapter.project_id)?;
+        let types = db::list_setting_types(&conn)?;
+        let items = db::list_setting_items(&conn, chapter.project_id)?;
+        let app = db::load_app_settings(&conn)?;
+        let base_url = db::raw_setting(&conn, "llm_base_url").unwrap_or_default();
+        let api_key = db::raw_setting(&conn, "llm_api_key").unwrap_or_default();
+        let model = db::raw_setting(&conn, "llm_model").unwrap_or_default();
+        let prev = overview
+            .chapters
+            .iter()
+            .find(|c| c.idx == chapter.idx - 1)
+            .cloned();
+        let para_index = req.para_index.filter(|i| *i >= 0).map(|i| i as usize);
+        let built = context::build(
+            &overview.project,
+            &chapter,
+            prev.as_ref(),
+            &types,
+            &items,
+            &app,
+            &req.action,
+            para_index,
+            req.instruction.as_deref(),
+        );
+        (
+            built,
+            base_url,
+            api_key,
+            model,
+            app.llm_temperature,
+            app.llm_max_tokens.max(64),
+        )
+    };
+
+    if api_key.trim().is_empty() || model.trim().is_empty() || base_url.trim().is_empty() {
+        let _ = on_event.send(StreamEvent::Error {
+            message: "还没有配置模型接口。请到「更多」里填写接口地址、API Key 和默认模型。".into(),
+        });
+        return Ok(());
+    }
+
+    let _ = on_event.send(StreamEvent::Context {
+        items: built.items.clone(),
+    });
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut streams = state
+            .streams
+            .lock()
+            .map_err(|_| "流状态被占用".to_string())?;
+        streams.insert(req.request_id.clone(), cancel.clone());
+    }
+
+    llm::stream_chat(
+        &state.http,
+        &base_url,
+        &api_key,
+        &model,
+        &built.system,
+        &built.user,
+        Some(temperature),
+        max_tokens,
+        cancel,
+        &on_event,
+    )
+    .await;
+
+    if let Ok(mut streams) = state.streams.lock() {
+        streams.remove(&req.request_id);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn cancel_stream(state: State<'_, AppState>, request_id: String) {
+    if let Ok(streams) = state.streams.lock() {
+        if let Some(flag) = streams.get(&request_id) {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+}
