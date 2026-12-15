@@ -67,7 +67,7 @@ const DEFAULT_SETTINGS: &[(&str, &str)] = &[
     ("llm_api_key", ""),
     ("llm_model", ""),
     ("llm_temperature", "0.8"),
-    ("llm_max_tokens", "2048"),
+    ("llm_max_tokens", "8192"),
     ("style_preset", "冷硬 · 短句"),
     ("auto_context", "1"),
     ("auto_summary", "1"),
@@ -87,6 +87,11 @@ pub fn open_and_init(path: &Path) -> Result<Connection, String> {
         .map_err(|e| e.to_string())?;
     }
     apply_dev_seed(&conn)?;
+    // Reasoning models can spend the whole budget on thinking; bump the old
+    // 2048 default so they still have room to output prose.
+    if raw_setting(&conn, "llm_max_tokens").as_deref() == Some("2048") {
+        set_app_setting(&conn, "llm_max_tokens", "8192")?;
+    }
     Ok(conn)
 }
 

@@ -90,7 +90,13 @@ function editApiKey() {
           }
           if (await saveSettingValue('llm_api_key', v)) {
             closeDlg();
-            toast('已保存');
+            toast('已保存，正在验证 Key…');
+            try {
+              await invoke('list_models');
+              toast('已保存，Key 验证通过');
+            } catch (e) {
+              toast('已保存，但 Key 校验失败：' + friendlyErr(e));
+            }
           }
         },
       },

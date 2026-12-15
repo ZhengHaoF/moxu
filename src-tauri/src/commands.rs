@@ -200,6 +200,14 @@ pub fn set_app_setting(
                 return Err("开关值无效".into());
             }
         }
+        "llm_api_key" => {
+            if value.contains('•') || value.contains('*') || value.contains('…') {
+                return Err("请粘贴完整的 API Key，不要填写掩码".into());
+            }
+            if value.chars().count() < 12 {
+                return Err("API Key 长度过短，请检查是否粘贴完整".into());
+            }
+        }
         _ => {}
     }
     let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
