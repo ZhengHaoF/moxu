@@ -106,6 +106,12 @@ pub fn build(
     } else {
         format!("\n作者补充要求：{}", instr)
     };
+    let outline = chapter.outline.trim();
+    let outline_block = if outline.is_empty() {
+        String::new()
+    } else {
+        format!("【本章细纲】\n{}\n\n", outline)
+    };
 
     let user = match action {
         "续写" => {
@@ -113,21 +119,28 @@ pub fn build(
                 Some(i) if i < paras.len() => paras[..=i].join("\n\n"),
                 _ => paras.join("\n\n"),
             };
-            let body = if body.is_empty() {
-                "（本章正文为空，请依据设定直接开始写本章开头）".to_string()
+            if body.is_empty() {
+                let task = if outline.is_empty() {
+                    "接着上文续写约 200～400 字，只输出续写内容，不要重复原文。"
+                } else {
+                    "本章还没有正文，请按【本章细纲】写出本章开头约 300～600 字，完整展开细纲节拍，只输出正文，不要复述细纲或解释。"
+                };
+                format!(
+                    "{}【当前正文】\n（本章正文为空，请依据设定直接开始写本章开头）\n\n【任务】{}{}",
+                    outline_block, task, instr_line
+                )
             } else {
-                body
-            };
-            format!(
-                "【当前正文】\n{}\n\n【任务】接着上文续写约 200～400 字，只输出续写内容，不要重复原文。{}",
-                body, instr_line
-            )
+                format!(
+                    "{}【当前正文】\n{}\n\n【任务】接着上文续写约 200～400 字，只输出续写内容，不要重复原文。{}",
+                    outline_block, body, instr_line
+                )
+            }
         }
         "扩写" => {
             let target = target_paragraph(&paras, para_index);
             format!(
-                "【需要扩写的段落】\n{}\n\n【任务】扩写这一段：展开细节、环境与心理描写，保持原有情节。只输出扩写后的段落，不要复述原段落。{}",
-                target, instr_line
+                "{}【需要扩写的段落】\n{}\n\n【任务】扩写这一段：展开细节、环境与心理描写，保持原有情节。只输出扩写后的段落，不要复述原段落。{}",
+                outline_block, target, instr_line
             )
         }
         "润色" => {
@@ -151,7 +164,8 @@ pub fn build(
                 instr
             };
             format!(
-                "【当前章节正文】\n{}\n\n【作者的问题】\n{}\n\n请结合已给出的设定与正文回答，简洁具体，不要写入正文。",
+                "{}【当前章节正文】\n{}\n\n【作者的问题】\n{}\n\n请结合已给出的设定、细纲与正文回答，简洁具体，不要写入正文。",
+                outline_block,
                 paras.join("\n\n"),
                 q
             )
@@ -211,6 +225,7 @@ mod tests {
             idx: 1,
             title: "雪夜渡口".into(),
             summary: String::new(),
+            outline: String::new(),
             status: "done".into(),
             content: "第一段。\n\n第二段。".into(),
             word_count: 8,
@@ -289,5 +304,29 @@ mod tests {
         // Blank prompt leaves the system message unchanged.
         let plain = build(&project, &chapter, None, &types, &items, &app(), "续写", None, None, "   ");
         assert!(!plain.system.contains("【作者自定义要求】"));
+    }
+
+    #[test]
+    fn chapter_outline_guides_prose_actions_only() {
+        let (project, mut chapter, types, items) = sample();
+        chapter.outline = "- 谢无咎回到渡口\n- 发现灯还亮着".into();
+        chapter.content = String::new();
+
+        // Empty chapter: the outline becomes the task guide for opening prose.
+        let cont = build(&project, &chapter, None, &types, &items, &app(), "续写", None, None, "");
+        assert!(cont.user.contains("【本章细纲】"));
+        assert!(cont.user.contains("谢无咎回到渡口"));
+        assert!(cont.user.contains("写出本章开头"));
+
+        // Unified question also sees the outline.
+        let ask = build(&project, &chapter, None, &types, &items, &app(), "问一句", None, None, "");
+        assert!(ask.user.contains("【本章细纲】"));
+
+        // Polish / rewrite only touch wording and must not be steered by the outline.
+        chapter.content = "第一段。\n\n第二段。".into();
+        let polish = build(&project, &chapter, None, &types, &items, &app(), "润色", Some(0), None, "");
+        assert!(!polish.user.contains("【本章细纲】"));
+        let rewrite = build(&project, &chapter, None, &types, &items, &app(), "改写", Some(0), None, "");
+        assert!(!rewrite.user.contains("【本章细纲】"));
     }
 }

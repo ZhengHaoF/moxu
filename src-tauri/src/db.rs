@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS chapters (
   idx INTEGER NOT NULL,
   title TEXT NOT NULL,
   summary TEXT NOT NULL DEFAULT '',
+  outline TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'todo',
   content TEXT NOT NULL DEFAULT '',
   updated_at INTEGER NOT NULL
@@ -91,6 +92,7 @@ pub fn open_and_init(path: &Path) -> Result<Connection, String> {
     }
     migrate_style_preset(&conn)?;
     migrate_system_prompt(&conn)?;
+    migrate_chapter_outline(&conn)?;
     apply_dev_seed(&conn)?;
     // Reasoning models can spend the whole budget on thinking; bump the old
     // 2048 default so they still have room to output prose.
@@ -215,6 +217,32 @@ fn migrate_system_prompt(conn: &Connection) -> Result<(), String> {
     if !has_col {
         conn.execute(
             "ALTER TABLE projects ADD COLUMN system_prompt TEXT NOT NULL DEFAULT ''",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// One-time / idempotent migration: add `chapters.outline` on old databases.
+fn migrate_chapter_outline(conn: &Connection) -> Result<(), String> {
+    let mut has_col = false;
+    {
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(chapters)")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .map_err(|e| e.to_string())?;
+        for n in rows {
+            if n.map_err(|e| e.to_string())? == "outline" {
+                has_col = true;
+            }
+        }
+    }
+    if !has_col {
+        conn.execute(
+            "ALTER TABLE chapters ADD COLUMN outline TEXT NOT NULL DEFAULT ''",
             [],
         )
         .map_err(|e| e.to_string())?;
@@ -398,17 +426,18 @@ pub fn get_overview(conn: &Connection, project_id: i64) -> Result<Overview, Stri
         .map_err(|_| "作品不存在".to_string())?;
 
     let mut stmt = conn
-        .prepare("SELECT id, idx, title, summary, status, content FROM chapters WHERE project_id = ?1 ORDER BY idx ASC")
+        .prepare("SELECT id, idx, title, summary, outline, status, content FROM chapters WHERE project_id = ?1 ORDER BY idx ASC")
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map(params![project.id], |r| {
-            let content: String = r.get(5)?;
+            let content: String = r.get(6)?;
             Ok(ChapterMeta {
                 id: r.get(0)?,
                 idx: r.get(1)?,
                 title: r.get(2)?,
                 summary: r.get(3)?,
-                status: r.get(4)?,
+                outline: r.get(4)?,
+                status: r.get(5)?,
                 word_count: word_count(&content),
             })
         })
@@ -427,17 +456,18 @@ pub fn get_overview(conn: &Connection, project_id: i64) -> Result<Overview, Stri
 
 pub fn get_chapter(conn: &Connection, id: i64) -> Result<Chapter, String> {
     conn.query_row(
-        "SELECT id, project_id, idx, title, summary, status, content FROM chapters WHERE id = ?1",
+        "SELECT id, project_id, idx, title, summary, outline, status, content FROM chapters WHERE id = ?1",
         params![id],
         |r| {
-            let content: String = r.get(6)?;
+            let content: String = r.get(7)?;
             Ok(Chapter {
                 id: r.get(0)?,
                 project_id: r.get(1)?,
                 idx: r.get(2)?,
                 title: r.get(3)?,
                 summary: r.get(4)?,
-                status: r.get(5)?,
+                outline: r.get(5)?,
+                status: r.get(6)?,
                 word_count: word_count(&content),
                 content,
             })
@@ -653,6 +683,45 @@ pub fn delete_chapter(conn: &Connection, id: i64) -> Result<(), String> {
     conn.execute(
         "UPDATE projects SET updated_at = ?1 WHERE id = ?2",
         params![now_ms(), project_id],
+    )
+    .ok();
+    Ok(())
+}
+
+pub fn update_chapter_meta(
+    conn: &Connection,
+    id: i64,
+    title: &str,
+    outline: &str,
+    status: &str,
+) -> Result<(), String> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err("章节标题不能为空".into());
+    }
+    if title.chars().count() > 60 {
+        return Err("章节标题最多 60 个字".into());
+    }
+    let outline = outline.trim();
+    if outline.chars().count() > 4000 {
+        return Err("章纲最多 4000 字".into());
+    }
+    if !matches!(status, "todo" | "draft" | "done") {
+        return Err("章节状态无效".into());
+    }
+    let now = now_ms();
+    let changed = conn
+        .execute(
+            "UPDATE chapters SET title = ?1, outline = ?2, status = ?3, updated_at = ?4 WHERE id = ?5",
+            params![title, outline, status, now, id],
+        )
+        .map_err(|e| format!("保存章节信息失败：{e}"))?;
+    if changed == 0 {
+        return Err("章节不存在".into());
+    }
+    conn.execute(
+        "UPDATE projects SET updated_at = ?1 WHERE id = (SELECT project_id FROM chapters WHERE id = ?2)",
+        params![now, id],
     )
     .ok();
     Ok(())
@@ -1204,6 +1273,25 @@ mod tests {
         assert!(create_project(&conn, "  ", "").is_err());
         delete_project(&conn, created.id).unwrap();
         assert_eq!(list_projects(&conn).unwrap().len(), 1);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn chapter_outline_roundtrip_and_validation() {
+        let (conn, path) = temp_db();
+        let ch = get_chapter(&conn, 1).unwrap();
+        assert_eq!(ch.outline, "");
+        update_chapter_meta(&conn, 1, "雪夜渡口改", "- 归乡\n- 灯还亮着", "draft").unwrap();
+        let ch2 = get_chapter(&conn, 1).unwrap();
+        assert_eq!(ch2.title, "雪夜渡口改");
+        assert_eq!(ch2.outline, "- 归乡\n- 灯还亮着");
+        assert_eq!(ch2.status, "draft");
+        assert_eq!(get_overview(&conn, 1).unwrap().chapters[0].outline, "- 归乡\n- 灯还亮着");
+        assert!(update_chapter_meta(&conn, 1, "  ", "", "todo").is_err());
+        assert!(update_chapter_meta(&conn, 1, "标题", "", "bad").is_err());
+        let too_long = "- ".repeat(2001);
+        assert!(update_chapter_meta(&conn, 1, "标题", &too_long, "todo").is_err());
+        assert!(update_chapter_meta(&conn, 999_999, "标题", "", "todo").is_err());
         let _ = std::fs::remove_file(&path);
     }
 

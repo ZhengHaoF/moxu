@@ -1,6 +1,6 @@
 import { useUiStore, closeDialog } from '../../store/uiStore';
 import { NovelFormDialog, BookMenuDialog, NovelDeleteDialog } from '../dialogs/NovelDialogs';
-import { NewChapterDialog, AskDialog } from '../dialogs/ChapterDialogs';
+import { NewChapterDialog, AskDialog, OutlineEditorDialog } from '../dialogs/ChapterDialogs';
 import { SettingFormDialog, TypeNewDialog, TypeDeleteDialog } from '../dialogs/LibraryDialogs';
 import { ModelConfigDialog } from '../dialogs/SettingsDialogs';
 
@@ -18,6 +18,8 @@ function renderContent(dialog) {
       return <NovelDeleteDialog project={props.project} />;
     case 'chapter-new':
       return <NewChapterDialog />;
+    case 'chapter-outline':
+      return <OutlineEditorDialog chapterId={props.chapterId} />;
     case 'ask':
       return <AskDialog paraIndex={props.paraIndex} />;
     case 'type-new':

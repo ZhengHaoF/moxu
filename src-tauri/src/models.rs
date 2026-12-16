@@ -29,6 +29,8 @@ pub struct ChapterMeta {
     pub idx: i64,
     pub title: String,
     pub summary: String,
+    /// Planned beats / outline for this chapter (authored or AI-extracted).
+    pub outline: String,
     pub status: String,
     pub word_count: i64,
 }
@@ -41,6 +43,7 @@ pub struct Chapter {
     pub idx: i64,
     pub title: String,
     pub summary: String,
+    pub outline: String,
     pub status: String,
     pub content: String,
     pub word_count: i64,

@@ -49,6 +49,8 @@ pub fn run() {
             commands::save_chapter_content,
             commands::create_chapter,
             commands::delete_chapter,
+            commands::update_chapter_meta,
+            commands::stream_chapter_outline,
             commands::get_system_prompt,
             commands::set_system_prompt,
             commands::list_setting_types,

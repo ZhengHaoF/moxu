@@ -195,7 +195,7 @@ export function ChapterDrawer() {
                   <span className="nm">{c.title}</span>
                   <span className="wc">{(c.wordCount || 0).toLocaleString()} 字</span>
                 </span>
-                <span className={'st ' + c.status}>{STATUS_LABEL[c.status] || c.status}</span>
+                <span className={'st is-' + c.status}>{STATUS_LABEL[c.status] || c.status}</span>
               </div>
             </div>
           ))}

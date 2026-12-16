@@ -9,6 +9,7 @@ import { OutlinePage } from './features/chapter/OutlinePage';
 import { ChapterDrawer } from './features/chapter/ChapterDrawer';
 import { ActionSheet } from './features/chapter/ActionSheet';
 import { DraftPanel } from './features/chapter/DraftPanel';
+import { OutlineAiPanel } from './features/chapter/OutlineAiPanel';
 import { WriterInput } from './features/chapter/WriterInput';
 import { BottomTabbar } from './features/chapter/BottomTabbar';
 import { DialogHost } from './components/ui/DialogHost';
@@ -59,6 +60,7 @@ export default function App() {
       <ChapterDrawer />
       <ActionSheet />
       <DraftPanel />
+      <OutlineAiPanel />
       {inProject && activeTab === 'page-chapter' && <WriterInput />}
       <DialogHost />
       <ToastView />

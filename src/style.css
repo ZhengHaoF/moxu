@@ -189,10 +189,11 @@ body {
   display: flex; align-items: center; justify-content: center;
   padding: 0 12px 16px; background: transparent; pointer-events: none;
 }
-/* Liquid Glass 会折射它背后的内容；给底部加一层纸色渐变，避免正文滚到胶囊后面时被透镜透出来 */
+/* Liquid Glass 会折射它背后的内容：底部铺实心纸色到输入栏下沿，再向上淡出，
+   避免正文从输入栏与导航之间的缝隙、以及胶囊透镜里透出来 */
 .tabbar::before {
-  content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 92px;
-  background: linear-gradient(to top, var(--paper) 62%, rgba(247,244,238,.88) 32%, rgba(247,244,238,0));
+  content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 124px;
+  background: linear-gradient(to top, var(--paper) 0, var(--paper) 86px, rgba(247, 244, 238, 0) 124px);
   z-index: -1; pointer-events: none;
 }
 .tabbar > * { pointer-events: auto; }
@@ -242,9 +243,12 @@ body {
 .act .ic-cinnabar { background: var(--cinnabar-bg); color: var(--cinnabar); }
 .act .ic-indigo { background: #e9efee; color: var(--indigo); }
 .act .ic-gold { background: #f6efdd; color: var(--gold); }
-.act .txt { flex: 1; }
-.act .txt .n { font-size: 14.5px; font-weight: 600; color: var(--ink); }
-.act .txt .d { font-size: 11px; color: var(--ink-3); margin-top: 2px; }
+.act .txt {
+  flex: 1; min-width: 0;
+  display: flex; flex-direction: column; align-items: flex-start; gap: 3px;
+}
+.act .txt .n { font-size: 14.5px; font-weight: 600; color: var(--ink); line-height: 1.3; }
+.act .txt .d { font-size: 11px; color: var(--ink-3); line-height: 1.5; }
 .act .arrow { color: #c8c2b4; font-size: 15px; }
 
 /* ---------- 草稿面板（流式） ---------- */
@@ -445,9 +449,10 @@ body {
 .chap-item.cur .nm { color: var(--cinnabar); font-weight: 700; }
 .chap-item .wc { font-size: 11px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .chap-item .st { flex-shrink: 0; font-size: 10.5px; padding: 3px 9px; border-radius: 20px; font-weight: 600; }
-.st.done { background: #e8efe6; color: var(--ok); }
-.st.draft { background: #f6efdd; color: var(--gold); }
-.st.todo { background: var(--paper-2); color: var(--ink-3); }
+/* 状态类不要直接叫 done/draft/todo：.draft 是草稿面板的全局类名，会污染状态标签 */
+.st.is-done { background: #e8efe6; color: var(--ok); }
+.st.is-draft { background: #f6efdd; color: var(--gold); }
+.st.is-todo { background: var(--paper-2); color: var(--ink-3); }
 .drawer-foot {
   padding: 10px 18px calc(16px + env(safe-area-inset-bottom, 0px));
   background: linear-gradient(to top, var(--paper) 70%, rgba(247,244,238,0));
@@ -694,6 +699,102 @@ body {
 .dlg-actions .danger-solid { background: var(--cinnabar); color: #fff; }
 
 /* ---------- 大纲页 ---------- */
+.outline-summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 12px 18px 2px; font-size: 11.5px; color: var(--ink-3);
+}
+.outline-summary .book-name {
+  font-family: "Noto Serif SC", "Songti SC", serif;
+  font-size: 13px; font-weight: 700; color: var(--ink-2);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.outline-list { padding: 10px 16px 100px; display: flex; flex-direction: column; gap: 10px; }
+.ol-card {
+  background: #fff; border: 1px solid var(--line); border-radius: 16px;
+  padding: 13px 14px 11px; cursor: pointer;
+  box-shadow: 0 1px 2px rgba(35, 34, 32, .03);
+  transition: transform .12s, border-color .15s, background .15s;
+}
+.ol-card:active { transform: scale(.99); background: var(--paper); }
+.ol-head { display: flex; align-items: center; gap: 9px; }
+.ol-head .no {
+  font-size: 11px; color: var(--ink-3); font-variant-numeric: tabular-nums;
+  font-weight: 600; letter-spacing: .5px;
+}
+.ol-head .nm { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ol-head .ol-st {
+  flex-shrink: 0; display: inline-block; font-size: 10.5px; line-height: 1.4;
+  padding: 3px 9px; border-radius: 20px; font-weight: 600;
+}
+.ol-head .ol-st.is-done { background: #e8efe6; color: var(--ok); }
+.ol-head .ol-st.is-draft { background: #f6efdd; color: var(--gold); }
+.ol-head .ol-st.is-todo { background: var(--paper-2); color: var(--ink-3); }
+.ol-body {
+  margin-top: 8px; font-size: 12.5px; line-height: 1.75; color: var(--ink-2);
+  white-space: pre-wrap; word-break: break-word;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+}
+.ol-body.empty { color: var(--ink-3); font-style: normal; }
+.ol-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin-top: 9px; padding-top: 8px; border-top: 1px dashed var(--line);
+  font-size: 10.5px; color: var(--ink-3);
+}
+.outline-hint { padding: 6px 4px 0; font-size: 11px; line-height: 1.7; color: var(--ink-3); }
+.outline-missing { font-size: 13px; color: var(--ink-3); line-height: 1.7; padding: 8px 0; }
+.outline-edit {
+  width: 100%; box-sizing: border-box; resize: vertical; min-height: 156px;
+  border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px;
+  background: var(--paper); color: var(--ink);
+  font-family: inherit; font-size: 13px; line-height: 1.7; outline: none;
+}
+.outline-edit:focus { border-color: var(--cinnabar); background: #fffdf9; }
+.outline-edit-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-top: 6px; font-size: 11px; color: var(--ink-3);
+}
+.oa-link {
+  border: none; background: transparent; padding: 2px 0; cursor: pointer;
+  font-family: inherit; font-size: 11.5px; font-weight: 600; color: var(--cinnabar);
+}
+.oa-link:disabled { color: var(--ink-3); opacity: .65; cursor: default; }
+.outline-actions { display: flex; gap: 8px; margin-top: 12px; }
+.outline-ai-btn, .outline-go-btn {
+  flex: 1; height: 38px; border-radius: 12px; cursor: pointer;
+  font-family: inherit; font-size: 12.5px; font-weight: 600;
+  transition: opacity .15s, transform .1s;
+}
+.outline-ai-btn {
+  border: 1px solid rgba(180, 67, 46, .35);
+  background: var(--cinnabar-bg); color: var(--cinnabar);
+}
+.outline-go-btn { border: 1px solid var(--line); background: #fff; color: var(--ink-2); }
+.outline-ai-btn:active, .outline-go-btn:active { transform: scale(.98); }
+.outline-ai-btn:disabled, .outline-go-btn:disabled { opacity: .5; cursor: default; }
+/* AI 提炼章纲面板（复用草稿面板的抽屉风格） */
+.outline-ai {
+  position: absolute; left: 0; right: 0; bottom: 0;
+  background: #fffdf9; border-radius: 22px 22px 0 0;
+  transform: translateY(105%); transition: transform .28s cubic-bezier(.32, .72, .24, 1);
+  z-index: 31; box-shadow: 0 -12px 40px rgba(0, 0, 0, .22);
+  display: flex; flex-direction: column; max-height: 74%;
+}
+.outline-ai.show { transform: none; }
+.outline-ai-tip {
+  padding: 0 18px 2px; font-size: 11px; color: var(--ink-3); line-height: 1.6; flex-shrink: 0;
+}
+.outline-ai-foot { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; }
+.oa-btn {
+  height: 40px; border-radius: 12px; border: 1px solid var(--line);
+  background: #fff; color: var(--ink-2); cursor: pointer;
+  font-family: inherit; font-size: 12px; font-weight: 600;
+  transition: opacity .15s, transform .1s;
+}
+.oa-btn.primary { background: var(--cinnabar); border-color: var(--cinnabar); color: #fff; }
+.oa-btn:active { transform: scale(.97); }
+.oa-btn:disabled { opacity: .42; cursor: default; }
+
+/* ---------- 大纲页（旧版样式保留） ---------- */
 .vol {
   margin: 14px 18px 6px; background: #fff; border: 1px solid var(--line);
   border-radius: 16px; overflow: hidden;
@@ -756,9 +857,9 @@ body {
   display: flex; gap: 8px; align-items: flex-end;
   padding: 8px 14px 10px;
   border-top: 1px solid var(--line);
-  background: rgba(247,244,238,.95);
-  backdrop-filter: blur(14px);
-  z-index: 19; flex-shrink: 0;
+  background: var(--paper);
+  /* 必须高于 .tabbar 的纸色渐变遮罩层，否则输入栏右半会被渐变盖出一层雾 */
+  z-index: 21; flex-shrink: 0;
 }
 .writer-input textarea {
   flex: 1; border: 1px solid var(--line); background: #fff;

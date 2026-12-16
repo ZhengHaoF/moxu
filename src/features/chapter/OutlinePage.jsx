@@ -1,47 +1,71 @@
+import { useAppStore } from '../../store/appStore';
+import { openDialog } from '../../store/uiStore';
+import { toCn } from '../../utils';
+
+const STATUS_LABEL = { done: '完稿', draft: '草稿', todo: '未写' };
+
 export function OutlinePage() {
+  const overview = useAppStore((s) => s.overview);
+  const chapters = overview?.chapters || [];
+  const totalWords = overview?.totalWords || 0;
+  const projectTitle = overview?.project?.title || '—';
+
   return (
     <>
-      <div className="editor-top" style={{ justifyContent: 'center' }}>
-        <div className="titles" style={{ textAlign: 'center' }}>
+      <div className="set-top">
+        <span></span>
+        <div className="titles">
           <div className="book">大纲</div>
-          <div className="chapter-name">卷一 · 雪满弓刀</div>
+          <div className="chapter-name">卷与章纲</div>
         </div>
+        <span></span>
       </div>
-      <div className="synopsis">
-        <div className="h">总纲</div>
-        <p>
-          大雪封渡的年份，谢无咎回到离开三年的南津渡。渡口有人替他留着一盏灯，也有人替他留着一笔旧债。他要在雪化之前，见完所有欠他的人。
-        </p>
+      <div className="outline-summary">
+        <span className="book-name">{projectTitle}</span>
+        <span>
+          {chapters.length} 章 · {totalWords.toLocaleString()} 字
+        </span>
       </div>
-      <div className="vol">
-        <div className="vol-head">
-          <span className="vn">卷一</span>
-          <span style={{ fontSize: 12, color: 'rgba(255,255,255,.7)' }}>雪满弓刀</span>
-          <span className="cnt">3 章 · 6 千字</span>
+      {!chapters.length ? (
+        <div className="cards">
+          <div className="empty">
+            <b>还没有章节</b>
+            先到「章节」或目录新建章节，再回来填写章纲。
+          </div>
         </div>
-        <div className="ol-item">
-          <span className="no">01</span>
-          <span className="nm">雪夜渡口</span>
-          <span className="beat">谢无咎归乡，猫与半块冷饼</span>
-          <span className="st done">完稿</span>
+      ) : (
+        <div className="outline-list">
+          {chapters.map((c) => (
+            <div
+              key={c.id}
+              className="ol-card"
+              onClick={() =>
+                openDialog(
+                  'chapter-outline',
+                  { chapterId: c.id },
+                  `第${toCn(c.idx)}章 · 章纲`
+                )
+              }
+            >
+              <div className="ol-head">
+                <span className="no">{String(c.idx).padStart(2, '0')}</span>
+                <span className="nm">{c.title}</span>
+                <span className={'ol-st is-' + c.status}>{STATUS_LABEL[c.status] || c.status}</span>
+              </div>
+              <div className={'ol-body' + (c.outline?.trim() ? '' : ' empty')}>
+                {c.outline?.trim() || '还没有章纲，点击填写，或从正文提炼'}
+              </div>
+              <div className="ol-foot">
+                <span>{(c.wordCount || 0).toLocaleString()} 字</span>
+                <span>{c.outline?.trim() ? '点击编辑 / AI 双向' : '待补章纲'}</span>
+              </div>
+            </div>
+          ))}
+          <div className="outline-hint">
+            点击章节编辑章纲。空章节填好章纲后可「按纲写正文」；已有正文可「从正文提炼章纲」。
+          </div>
         </div>
-        <div className="ol-item">
-          <span className="no">02</span>
-          <span className="nm">灯下故人</span>
-          <span className="beat">酒肆避雪，旧识认出残铁剑</span>
-          <span className="st draft">草稿</span>
-        </div>
-        <div className="ol-item">
-          <span className="no">03</span>
-          <span className="nm">旧债</span>
-          <span className="beat">灯的主人现身，债主浮出水面</span>
-          <span className="st todo">未写</span>
-        </div>
-      </div>
-      <div className="synopsis">
-        <div className="h">卷二 · 灯与债（规划中）</div>
-        <p>尚未展开。可在设定库中先建立「债主」与「灯」两张卡。</p>
-      </div>
+      )}
     </>
   );
 }

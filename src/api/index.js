@@ -14,6 +14,8 @@ export const api = {
   saveChapterContent: (chapterId, content) => invoke('save_chapter_content', { chapterId, content }),
   createChapter: (projectId, title) => invoke('create_chapter', { projectId, title }),
   deleteChapter: (id) => invoke('delete_chapter', { id }),
+  updateChapterMeta: (id, title, outline, status) =>
+    invoke('update_chapter_meta', { id, title, outline, status }),
   getSystemPrompt: (projectId) => invoke('get_system_prompt', { projectId }),
   setSystemPrompt: (projectId, content) => invoke('set_system_prompt', { projectId, content }),
 
@@ -44,6 +46,15 @@ export const api = {
     const channel = new Channel();
     channel.onmessage = onEvent;
     return invoke('stream_draft', { req, onEvent: channel });
+  },
+  streamChapterOutline: (req, onEvent) => {
+    const channel = new Channel();
+    channel.onmessage = onEvent;
+    return invoke('stream_chapter_outline', {
+      requestId: req.requestId,
+      chapterId: req.chapterId,
+      onEvent: channel,
+    });
   },
   cancelStream: (requestId) => invoke('cancel_stream', { requestId }),
 };

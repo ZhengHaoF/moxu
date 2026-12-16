@@ -94,6 +94,18 @@ pub fn create_chapter(
 /* ---------- setting types ---------- */
 
 #[tauri::command]
+pub fn update_chapter_meta(
+    state: State<'_, AppState>,
+    id: i64,
+    title: String,
+    outline: String,
+    status: String,
+) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::update_chapter_meta(&conn, id, &title, &outline, &status)
+}
+
+#[tauri::command]
 pub fn delete_chapter(state: State<'_, AppState>, id: i64) -> Result<(), String> {
     let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
     db::delete_chapter(&conn, id)
@@ -334,6 +346,87 @@ pub fn backup_db(state: State<'_, AppState>) -> Result<String, String> {
 }
 
 /* ---------- streaming draft ---------- */
+
+/// Extract a concise plot-beat outline from an already written chapter.
+/// Shares the stream registry/cancel machinery with `stream_draft`, but never
+/// touches chapter content — the frontend previews the result and writes it to
+/// `chapters.outline` only after the author confirms.
+#[tauri::command]
+pub async fn stream_chapter_outline(
+    state: State<'_, AppState>,
+    request_id: String,
+    chapter_id: i64,
+    on_event: Channel<StreamEvent>,
+) -> Result<(), String> {
+    if request_id.trim().is_empty() {
+        return Err("缺少请求编号".into());
+    }
+    let (system, user, base_url, api_key, model, temperature, max_tokens, thinking) = {
+        let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+        let chapter = db::get_chapter(&conn, chapter_id)?;
+        if chapter.content.trim().is_empty() {
+            return Err("本章还没有正文，无法提炼章纲".into());
+        }
+        let overview = db::get_overview(&conn, chapter.project_id)?;
+        let app = db::load_app_settings(&conn)?;
+        let base_url = db::raw_setting(&conn, "llm_base_url").unwrap_or_default();
+        let api_key = db::raw_setting(&conn, "llm_api_key").unwrap_or_default();
+        let model = db::raw_setting(&conn, "llm_model").unwrap_or_default();
+        let system = format!(
+            "你是一位中文小说编辑助手，正在协助作者整理长篇小说《{}》的章节细纲。\n\n任务要求：\n1. 只做忠实提炼，不改变视角，不续写、不补写、不编造正文里没有出现的情节。\n2. 只输出细纲节拍列表，不要解释、不要标题、不要 Markdown 标记，也不要「以下是大纲」之类的开场白。\n3. 每条节拍单独一行，以「- 」开头，按情节发生顺序排列。",
+            overview.project.title
+        );
+        let user = format!(
+            "【章节】第{}章 {}\n\n【已有正文】\n{}\n\n【任务】把以上正文提炼成 3～8 条情节节拍，每条不超过 40 字，只写已经发生的事实。",
+            chapter.idx,
+            chapter.title,
+            chapter.content.trim()
+        );
+        (
+            system,
+            user,
+            base_url,
+            api_key,
+            model,
+            app.llm_temperature,
+            app.llm_max_tokens.max(512),
+            app.llm_thinking,
+        )
+    };
+
+    if api_key.trim().is_empty() || model.trim().is_empty() || base_url.trim().is_empty() {
+        return Err("还没有配置模型接口。请先到「设置 → 模型配置」填写接口地址、API Key 和默认模型。".into());
+    }
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut streams = state
+            .streams
+            .lock()
+            .map_err(|_| "流状态被占用".to_string())?;
+        streams.insert(request_id.clone(), cancel.clone());
+    }
+
+    llm::stream_chat(
+        &state.http,
+        &base_url,
+        &api_key,
+        &model,
+        &system,
+        &user,
+        Some(temperature),
+        max_tokens,
+        &thinking,
+        cancel,
+        &on_event,
+    )
+    .await;
+
+    if let Ok(mut streams) = state.streams.lock() {
+        streams.remove(&request_id);
+    }
+    Ok(())
+}
 
 #[tauri::command]
 pub async fn stream_draft(

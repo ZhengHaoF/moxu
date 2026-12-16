@@ -21,6 +21,75 @@ function emptyDraft() {
   };
 }
 
+function emptyOutlineAi() {
+  return {
+    open: false,
+    requestId: null,
+    chapterId: null,
+    chapterTitle: '',
+    full: '',
+    busy: false,
+    status: '',
+    error: '',
+    done: false,
+  };
+}
+
+function finishOutlineStream(requestId, text, set, get) {
+  if (!get().outlineAi.requestId || get().outlineAi.requestId !== requestId) return;
+  const full = text || '';
+  const hasContent = !!full.trim();
+  set((s) => ({
+    outlineAi: {
+      ...s.outlineAi,
+      busy: false,
+      full,
+      done: hasContent,
+      status: hasContent ? '提炼完毕' : '没有内容',
+      error: '',
+    },
+  }));
+}
+
+function handleOutlineStreamEvent(requestId, ev, set, get) {
+  const d = get().outlineAi;
+  if (!d.requestId || d.requestId !== requestId) return;
+  switch (ev.type) {
+    case 'reasoning':
+      set((s) => ({ outlineAi: { ...s.outlineAi, status: '思考中…' } }));
+      break;
+    case 'delta':
+      set((s) => ({
+        outlineAi: {
+          ...s.outlineAi,
+          full: s.outlineAi.full + (ev.text || ''),
+          status: '提炼中…',
+        },
+      }));
+      break;
+    case 'done':
+      finishOutlineStream(requestId, ev.text != null ? ev.text : get().outlineAi.full, set, get);
+      break;
+    case 'error':
+      set((s) => ({
+        outlineAi: {
+          ...s.outlineAi,
+          busy: false,
+          full: '',
+          done: false,
+          status: '出错',
+          error: ev.message || '未知错误',
+        },
+      }));
+      break;
+    case 'cancelled':
+      set({ outlineAi: emptyOutlineAi() });
+      break;
+    default:
+      break;
+  }
+}
+
 function finishStream(requestId, text, set, get) {
   if (!get().draft.requestId || get().draft.requestId !== requestId) return;
   const full = text || '';
@@ -94,6 +163,7 @@ export const useAppStore = create((set, get) => ({
   drawerOpen: false,
   sheetOpen: false,
   draft: emptyDraft(),
+  outlineAi: emptyOutlineAi(),
   justAddedIdx: null,
   justAddedTick: 0,
 
@@ -107,6 +177,7 @@ export const useAppStore = create((set, get) => ({
   async showHome() {
     if (get().editing) await get().commitEdit();
     get().cancelCurrentStream();
+    get().closeOutlineAi();
     get().closeSheet();
     get().closeDrawer();
     useUiStore.getState().closeDialog();
@@ -125,6 +196,7 @@ export const useAppStore = create((set, get) => ({
   async enterProject(projectId) {
     if (get().editing) await get().commitEdit();
     get().cancelCurrentStream();
+    get().closeOutlineAi();
     get().closeSheet();
     useUiStore.getState().closeDialog();
     set({
@@ -161,6 +233,7 @@ export const useAppStore = create((set, get) => ({
   switchTab(pageId) {
     if (!pageId || pageId === get().activeTab) return;
     get().cancelCurrentStream();
+    get().closeOutlineAi();
     get().closeSheet();
     get().closeDrawer();
     useUiStore.getState().closeDialog();
@@ -337,6 +410,101 @@ export const useAppStore = create((set, get) => ({
     } else {
       get().closeSheet();
       set({ editing: true });
+    }
+  },
+
+  /* ---------------- outline AI (chapter content → outline) ---------------- */
+
+  async startOutlineAi(chapterId) {
+    const ov = get().overview;
+    const meta = ov?.chapters.find((c) => c.id === chapterId);
+    if (!meta) return;
+    if (!meta.wordCount) {
+      toast('本章还没有正文，无法提炼章纲');
+      return;
+    }
+    if (get().outlineAi.busy) get().cancelOutlineAiStream();
+    const requestId = 'o' + Date.now() + '_' + Math.floor(Math.random() * 10000);
+    set({
+      outlineAi: {
+        open: true,
+        requestId,
+        chapterId,
+        chapterTitle: meta.title,
+        full: '',
+        busy: true,
+        status: '连接中…',
+        error: '',
+        done: false,
+      },
+    });
+    api
+      .streamChapterOutline({ requestId, chapterId }, (ev) =>
+        handleOutlineStreamEvent(requestId, ev, set, get)
+      )
+      .catch((err) => {
+        const d = get().outlineAi;
+        if (d.requestId === requestId) {
+          set({
+            outlineAi: {
+              ...d,
+              busy: false,
+              status: '出错',
+              error: friendlyErr(err),
+            },
+          });
+        }
+      });
+  },
+
+  retryOutlineAi() {
+    const d = get().outlineAi;
+    if (d.chapterId && !d.busy) get().startOutlineAi(d.chapterId);
+  },
+
+  cancelOutlineAiStream() {
+    const d = get().outlineAi;
+    if (d.requestId && d.busy) {
+      api.cancelStream(d.requestId).catch(() => {});
+      set((s) => ({ outlineAi: { ...s.outlineAi, busy: false } }));
+    }
+  },
+
+  closeOutlineAi() {
+    const d = get().outlineAi;
+    if (d.requestId && d.busy) api.cancelStream(d.requestId).catch(() => {});
+    set({ outlineAi: emptyOutlineAi() });
+  },
+
+  async applyOutlineAi(mode = 'replace') {
+    const d = get().outlineAi;
+    if (!d || d.busy || !d.full.trim() || !d.chapterId) return;
+    const ov = get().overview;
+    const meta = ov?.chapters.find((c) => c.id === d.chapterId);
+    if (!meta) {
+      get().closeOutlineAi();
+      toast('章节不存在');
+      return;
+    }
+    const generated = d.full.trim();
+    const existing = (meta.outline || '').trim();
+    const next =
+      mode === 'append' && existing ? existing + '\n' + generated : generated;
+    if (Array.from(next).length > 4000) {
+      toast('章纲最多 4000 字，请先精简再应用');
+      return;
+    }
+    try {
+      await api.updateChapterMeta(meta.id, meta.title, next, meta.status);
+      await get().loadOverview();
+      const cur = get().chapter;
+      if (cur && cur.id === meta.id) {
+        set({ chapter: { ...cur, outline: next } });
+      }
+      set({ outlineAi: emptyOutlineAi() });
+      toast(mode === 'append' && existing ? '已追加到章纲' : '已替换章纲');
+    } catch (e) {
+      toast('保存章纲失败：' + friendlyErr(e));
     }
   },
 
