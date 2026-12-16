@@ -1,0 +1,25 @@
+/* Tailwind utilities required by the Liquid Glass Tabs component.
+   Preflight is skipped (our own reset lives in the lower `reset` layer), so only a
+   scoped reset for the component subtree is added in `base`; utilities win over it.
+   `dark:` is redefined as class-based (never active) because the app is a fixed light paper theme. */
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  .glass-tabs,
+  .glass-tabs *,
+  .glass-tabs *::before,
+  .glass-tabs *::after { box-sizing: border-box; border: 0 solid; }
+  .glass-tabs button,
+  .glass-tabs input {
+    margin: 0;
+    padding: 0;
+    font: inherit;
+    color: inherit;
+    background-color: transparent;
+    appearance: none;
+    -webkit-appearance: none;
+  }
+  .glass-tabs button { cursor: pointer; }
+}

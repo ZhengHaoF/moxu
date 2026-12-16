@@ -23,6 +23,8 @@ CREATE TABLE IF NOT EXISTS projects (
   title TEXT NOT NULL,
   author TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT '长篇 · 连载中',
+  style_preset TEXT NOT NULL DEFAULT '',
+  system_prompt TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -68,6 +70,7 @@ const DEFAULT_SETTINGS: &[(&str, &str)] = &[
     ("llm_model", ""),
     ("llm_temperature", "0.8"),
     ("llm_max_tokens", "8192"),
+    ("llm_thinking", ""),
     ("style_preset", "冷硬 · 短句"),
     ("auto_context", "1"),
     ("auto_summary", "1"),
@@ -86,6 +89,8 @@ pub fn open_and_init(path: &Path) -> Result<Connection, String> {
         )
         .map_err(|e| e.to_string())?;
     }
+    migrate_style_preset(&conn)?;
+    migrate_system_prompt(&conn)?;
     apply_dev_seed(&conn)?;
     // Reasoning models can spend the whole budget on thinking; bump the old
     // 2048 default so they still have room to output prose.
@@ -137,11 +142,12 @@ fn seed_if_empty(conn: &Connection) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     }
 
-    let types: [(&str, &str, i64); 4] = [
+    let types: [(&str, &str, i64); 5] = [
         ("char", "角色", 1),
-        ("place", "地点", 2),
-        ("item", "物品", 3),
-        ("faction", "势力", 4),
+        ("style", "文风", 2),
+        ("place", "地点", 3),
+        ("item", "物品", 4),
+        ("faction", "势力", 5),
     ];
     for (key, label, sort) in types {
         conn.execute(
@@ -166,6 +172,161 @@ fn seed_if_empty(conn: &Connection) -> Result<(), String> {
             params![type_key, name, ava, desc, meta, sort.parse::<i64>().unwrap_or(0), now],
         )
         .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+const DEFAULT_STYLES: &[(&str, &str)] = &[
+    ("冷硬 · 短句", "句子短促，动词有力，少用形容词和修饰语，画面冷峻克制。"),
+    ("细腻 · 长句", "多用长句与细节描写，注重环境、感官与心理的层层铺陈，节奏舒缓。"),
+    ("古雅 · 半文白", "用词典雅，略带文言节奏，避免现代口语与网络词汇。"),
+    ("轻快 · 短段", "段落短小，节奏明快，对话灵动，少沉闷铺陈。"),
+    ("平实 · 叙述", "语言平实克制，以叙述推进情节，不堆砌辞藻。"),
+];
+
+fn insert_default_styles(conn: &Connection, project_id: i64, now: i64) -> Result<(), String> {
+    for (i, (name, desc)) in DEFAULT_STYLES.iter().enumerate() {
+        conn.execute(
+            "INSERT INTO setting_items (project_id, type_key, name, ava, description, meta, sort, updated_at)
+             VALUES (?1, 'style', ?2, ?3, ?4, '[]', ?5, ?6)",
+            params![project_id, name, first_char(name), desc, 100 + i as i64, now],
+        )
+        .map_err(|e| format!("初始化文风失败：{e}"))?;
+    }
+    Ok(())
+}
+
+/// One-time / idempotent migration: add `projects.system_prompt` on old databases.
+fn migrate_system_prompt(conn: &Connection) -> Result<(), String> {
+    let mut has_col = false;
+    {
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(projects)")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .map_err(|e| e.to_string())?;
+        for n in rows {
+            if n.map_err(|e| e.to_string())? == "system_prompt" {
+                has_col = true;
+            }
+        }
+    }
+    if !has_col {
+        conn.execute(
+            "ALTER TABLE projects ADD COLUMN system_prompt TEXT NOT NULL DEFAULT ''",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+pub fn get_system_prompt(conn: &Connection, project_id: i64) -> Result<String, String> {
+    conn.query_row(
+        "SELECT system_prompt FROM projects WHERE id = ?1",
+        params![project_id],
+        |r| r.get::<_, String>(0),
+    )
+    .map_err(|_| "作品不存在".to_string())
+}
+
+pub fn set_system_prompt(conn: &Connection, project_id: i64, content: &str) -> Result<(), String> {
+    let content = content.trim();
+    if content.chars().count() > 4000 {
+        return Err("提示词最多 4000 字".into());
+    }
+    let changed = conn
+        .execute(
+            "UPDATE projects SET system_prompt = ?1, updated_at = ?2 WHERE id = ?3",
+            params![content, now_ms(), project_id],
+        )
+        .map_err(|e| format!("保存提示词失败：{e}"))?;
+    if changed == 0 {
+        return Err("作品不存在".into());
+    }
+    Ok(())
+}
+
+/// One-time / idempotent migration:
+/// - add `projects.style_preset` (per-novel active style) on old databases;
+/// - make sure the built-in `style` (文风) tab exists and built-in tabs keep their order;
+/// - seed default style cards per novel and give each novel an active style.
+fn migrate_style_preset(conn: &Connection) -> Result<(), String> {
+    let mut has_col = false;
+    {
+        let mut stmt = conn.prepare("PRAGMA table_info(projects)").map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .map_err(|e| e.to_string())?;
+        for n in rows {
+            if n.map_err(|e| e.to_string())? == "style_preset" {
+                has_col = true;
+            }
+        }
+    }
+    if !has_col {
+        conn.execute(
+            "ALTER TABLE projects ADD COLUMN style_preset TEXT NOT NULL DEFAULT ''",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    conn.execute(
+        "INSERT OR IGNORE INTO setting_types (key, label, sort) VALUES ('style', '文风', 2)",
+        [],
+    )
+    .map_err(|e| e.to_string())?;
+    for (key, label, sort) in [
+        ("char", "角色", 1i64),
+        ("style", "文风", 2),
+        ("place", "地点", 3),
+        ("item", "物品", 4),
+        ("faction", "势力", 5),
+    ] {
+        conn.execute(
+            "UPDATE setting_types SET label = ?1, sort = ?2 WHERE key = ?3",
+            params![label, sort, key],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    let fallback = raw_setting(conn, "style_preset")
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "冷硬 · 短句".to_string());
+    let now = now_ms();
+    let projects: Vec<(i64, String)> = {
+        let mut stmt = conn
+            .prepare("SELECT id, style_preset FROM projects")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?;
+        let mut v = Vec::new();
+        for r in rows {
+            v.push(r.map_err(|e| e.to_string())?);
+        }
+        v
+    };
+    for (pid, current) in projects {
+        let style_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM setting_items WHERE project_id = ?1 AND type_key = 'style'",
+                params![pid],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if style_count == 0 {
+            insert_default_styles(conn, pid, now)?;
+        }
+        if current.trim().is_empty() {
+            conn.execute(
+                "UPDATE projects SET style_preset = ?1 WHERE id = ?2",
+                params![fallback, pid],
+            )
+            .map_err(|e| e.to_string())?;
+        }
     }
     Ok(())
 }
@@ -222,7 +383,7 @@ fn apply_dev_seed(conn: &Connection) -> Result<(), String> {
 pub fn get_overview(conn: &Connection, project_id: i64) -> Result<Overview, String> {
     let project = conn
         .query_row(
-            "SELECT id, title, author, status FROM projects WHERE id = ?1",
+            "SELECT id, title, author, status, style_preset FROM projects WHERE id = ?1",
             params![project_id],
             |r| {
                 Ok(Project {
@@ -230,6 +391,7 @@ pub fn get_overview(conn: &Connection, project_id: i64) -> Result<Overview, Stri
                     title: r.get(1)?,
                     author: r.get(2)?,
                     status: r.get(3)?,
+                    style_preset: r.get(4)?,
                 })
             },
         )
@@ -341,10 +503,11 @@ pub fn create_project(conn: &Connection, title: &str, author: &str) -> Result<Pr
     if title.chars().count() > 30 {
         return Err("书名最多 30 个字".into());
     }
+    let style_default = "冷硬 · 短句";
     let now = now_ms();
     conn.execute(
-        "INSERT INTO projects (title, author, status, created_at, updated_at) VALUES (?1, ?2, '连载中', ?3, ?3)",
-        params![title, author, now],
+        "INSERT INTO projects (title, author, status, style_preset, created_at, updated_at) VALUES (?1, ?2, '连载中', ?3, ?4, ?4)",
+        params![title, author, style_default, now],
     )
     .map_err(|e| format!("创建小说失败：{e}"))?;
     let id = conn.last_insert_rowid();
@@ -353,11 +516,13 @@ pub fn create_project(conn: &Connection, title: &str, author: &str) -> Result<Pr
         params![id, now],
     )
     .map_err(|e| format!("创建章节失败：{e}"))?;
+    insert_default_styles(conn, id, now)?;
     Ok(Project {
         id,
         title: title.to_string(),
         author: author.to_string(),
         status: "连载中".into(),
+        style_preset: style_default.into(),
     })
 }
 
@@ -379,15 +544,53 @@ pub fn update_project(conn: &Connection, id: i64, title: &str, author: &str) -> 
     if changed == 0 {
         return Err("作品不存在".into());
     }
-    let status: String = conn
-        .query_row("SELECT status FROM projects WHERE id = ?1", params![id], |r| r.get(0))
+    let (status, style_preset): (String, String) = conn
+        .query_row(
+            "SELECT status, style_preset FROM projects WHERE id = ?1",
+            params![id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .unwrap_or_default();
     Ok(Project {
         id,
         title: title.to_string(),
         author: author.to_string(),
         status,
+        style_preset,
     })
+}
+
+pub fn set_project_style(conn: &Connection, project_id: i64, style_preset: &str) -> Result<Project, String> {
+    let style_preset = style_preset.trim();
+    let exists: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM setting_items WHERE project_id = ?1 AND type_key = 'style' AND name = ?2",
+            params![project_id, style_preset],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if exists == 0 {
+        return Err("文风不存在".into());
+    }
+    conn.execute(
+        "UPDATE projects SET style_preset = ?1 WHERE id = ?2",
+        params![style_preset, project_id],
+    )
+    .map_err(|e| e.to_string())?;
+    conn.query_row(
+        "SELECT id, title, author, status, style_preset FROM projects WHERE id = ?1",
+        params![project_id],
+        |r| {
+            Ok(Project {
+                id: r.get(0)?,
+                title: r.get(1)?,
+                author: r.get(2)?,
+                status: r.get(3)?,
+                style_preset: r.get(4)?,
+            })
+        },
+    )
+    .map_err(|_| "作品不存在".to_string())
 }
 
 pub fn delete_project(conn: &Connection, id: i64) -> Result<(), String> {
@@ -413,6 +616,46 @@ pub fn save_chapter_content(conn: &Connection, id: i64, content: &str) -> Result
     )
     .ok();
     Ok(word_count(content))
+}
+
+/// Delete a chapter and renumber the remaining chapters of the same novel
+/// sequentially so 「第 N 章」 stays contiguous.
+pub fn delete_chapter(conn: &Connection, id: i64) -> Result<(), String> {
+    let project_id: i64 = conn
+        .query_row(
+            "SELECT project_id FROM chapters WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .map_err(|_| "章节不存在".to_string())?;
+    conn.execute("DELETE FROM chapters WHERE id = ?1", params![id])
+        .map_err(|e| format!("删除章节失败：{e}"))?;
+    let ids: Vec<i64> = {
+        let mut stmt = conn
+            .prepare("SELECT id FROM chapters WHERE project_id = ?1 ORDER BY idx ASC, id ASC")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![project_id], |r| r.get::<_, i64>(0))
+            .map_err(|e| e.to_string())?;
+        let mut v = Vec::new();
+        for r in rows {
+            v.push(r.map_err(|e| e.to_string())?);
+        }
+        v
+    };
+    for (i, cid) in ids.iter().enumerate() {
+        conn.execute(
+            "UPDATE chapters SET idx = ?1 WHERE id = ?2",
+            params![(i + 1) as i64, cid],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    conn.execute(
+        "UPDATE projects SET updated_at = ?1 WHERE id = ?2",
+        params![now_ms(), project_id],
+    )
+    .ok();
+    Ok(())
 }
 
 pub fn create_chapter(conn: &Connection, project_id: i64, title: &str) -> Result<Chapter, String> {
@@ -490,6 +733,9 @@ pub fn add_setting_type(conn: &Connection, label: &str) -> Result<SettingType, S
 }
 
 pub fn delete_setting_type(conn: &Connection, key: &str) -> Result<(), String> {
+    if key == "char" || key == "style" {
+        return Err("内置分类不可删除".into());
+    }
     conn.execute("DELETE FROM setting_items WHERE type_key = ?1", params![key])
         .map_err(|e| e.to_string())?;
     conn.execute("DELETE FROM setting_types WHERE key = ?1", params![key])
@@ -581,6 +827,18 @@ pub fn add_setting_item(
     )
     .map_err(|e| format!("保存失败：{e}"))?;
     let id = conn.last_insert_rowid();
+    if type_key == "style" {
+        let active: String = conn
+            .query_row("SELECT style_preset FROM projects WHERE id = ?1", params![project_id], |r| r.get(0))
+            .unwrap_or_default();
+        if active.trim().is_empty() {
+            conn.execute(
+                "UPDATE projects SET style_preset = ?1 WHERE id = ?2",
+                params![name, project_id],
+            )
+            .ok();
+        }
+    }
     Ok(SettingItem {
         id,
         type_key: type_key.to_string(),
@@ -602,11 +860,11 @@ pub fn update_setting_item(
     if name.is_empty() {
         return Err("名称不能为空".into());
     }
-    let project_id: i64 = conn
+    let (project_id, old_type, old_name): (i64, String, String) = conn
         .query_row(
-            "SELECT project_id FROM setting_items WHERE id = ?1",
+            "SELECT project_id, type_key, name FROM setting_items WHERE id = ?1",
             params![id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .map_err(|_| "设定不存在".to_string())?;
     let dup: i64 = conn
@@ -633,6 +891,38 @@ pub fn update_setting_item(
     if changed == 0 {
         return Err("设定不存在".into());
     }
+    // Keep the novel's active style pointing at the right item when style cards are renamed / moved.
+    let active: String = conn
+        .query_row("SELECT style_preset FROM projects WHERE id = ?1", params![project_id], |r| r.get(0))
+        .unwrap_or_default();
+    if old_type == "style" && active == old_name {
+        if type_key == "style" {
+            conn.execute(
+                "UPDATE projects SET style_preset = ?1 WHERE id = ?2",
+                params![name, project_id],
+            )
+            .ok();
+        } else {
+            let next: String = conn
+                .query_row(
+                    "SELECT name FROM setting_items WHERE project_id = ?1 AND type_key = 'style' ORDER BY sort ASC, id ASC LIMIT 1",
+                    params![project_id],
+                    |r| r.get(0),
+                )
+                .unwrap_or_default();
+            conn.execute(
+                "UPDATE projects SET style_preset = ?1 WHERE id = ?2",
+                params![next, project_id],
+            )
+            .ok();
+        }
+    } else if type_key == "style" && active.trim().is_empty() {
+        conn.execute(
+            "UPDATE projects SET style_preset = ?1 WHERE id = ?2",
+            params![name, project_id],
+        )
+        .ok();
+    }
     let meta_raw: String = conn
         .query_row("SELECT meta FROM setting_items WHERE id = ?1", params![id], |r| r.get(0))
         .unwrap_or_else(|_| "[]".into());
@@ -647,8 +937,36 @@ pub fn update_setting_item(
 }
 
 pub fn delete_setting_item(conn: &Connection, id: i64) -> Result<(), String> {
+    let info: Option<(i64, String, String)> = conn
+        .query_row(
+            "SELECT project_id, type_key, name FROM setting_items WHERE id = ?1",
+            params![id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .ok();
     conn.execute("DELETE FROM setting_items WHERE id = ?1", params![id])
         .map_err(|e| e.to_string())?;
+    if let Some((project_id, type_key, name)) = info {
+        if type_key == "style" {
+            let active: String = conn
+                .query_row("SELECT style_preset FROM projects WHERE id = ?1", params![project_id], |r| r.get(0))
+                .unwrap_or_default();
+            if active == name {
+                let next: String = conn
+                    .query_row(
+                        "SELECT name FROM setting_items WHERE project_id = ?1 AND type_key = 'style' ORDER BY sort ASC, id ASC LIMIT 1",
+                        params![project_id],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or_default();
+                conn.execute(
+                    "UPDATE projects SET style_preset = ?1 WHERE id = ?2",
+                    params![next, project_id],
+                )
+                .ok();
+            }
+        }
+    }
     Ok(())
 }
 
@@ -692,6 +1010,7 @@ pub fn load_app_settings(conn: &Connection) -> Result<AppSettings, String> {
         llm_model: get("llm_model"),
         llm_temperature: temperature,
         llm_max_tokens: max_tokens,
+        llm_thinking: get("llm_thinking"),
         style_preset: get("style_preset"),
         auto_context: get("auto_context") == "1",
         auto_summary: get("auto_summary") == "1",
@@ -703,7 +1022,7 @@ pub fn load_app_settings(conn: &Connection) -> Result<AppSettings, String> {
 pub fn export_book(conn: &Connection, project_id: i64, format: &str) -> Result<(String, String), String> {
     let project: Project = conn
         .query_row(
-            "SELECT id, title, author, status FROM projects WHERE id = ?1",
+            "SELECT id, title, author, status, style_preset FROM projects WHERE id = ?1",
             params![project_id],
             |r| {
                 Ok(Project {
@@ -711,6 +1030,7 @@ pub fn export_book(conn: &Connection, project_id: i64, format: &str) -> Result<(
                     title: r.get(1)?,
                     author: r.get(2)?,
                     status: r.get(3)?,
+                    style_preset: r.get(4)?,
                 })
             },
         )
@@ -775,10 +1095,45 @@ mod tests {
         assert!(ov.chapters[0].word_count > 100);
         assert!(ov.total_words > 0);
         let types = list_setting_types(&conn).unwrap();
-        assert_eq!(types.len(), 4);
+        assert_eq!(types.len(), 5);
+        assert_eq!(types[1].label, "文风");
         let items = list_setting_items(&conn, 1).unwrap();
-        assert_eq!(items.len(), 6);
+        assert_eq!(items.len(), 11);
         assert_eq!(items[0].name, "谢无咎");
+        assert_eq!(items.iter().filter(|i| i.type_key == "style").count(), 5);
+        let ov2 = get_overview(&conn, 1).unwrap();
+        assert_eq!(ov2.project.style_preset, "冷硬 · 短句");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn style_tab_is_protected_and_per_project() {
+        let (conn, path) = temp_db();
+        assert!(delete_setting_type(&conn, "char").is_err());
+        assert!(delete_setting_type(&conn, "style").is_err());
+        let p = set_project_style(&conn, 1, "细腻 · 长句").unwrap();
+        assert_eq!(p.style_preset, "细腻 · 长句");
+        assert!(set_project_style(&conn, 1, "不存在").is_err());
+        // rename active style keeps it selected
+        let style = list_setting_items(&conn, 1)
+            .unwrap()
+            .into_iter()
+            .find(|i| i.name == "细腻 · 长句")
+            .unwrap();
+        update_setting_item(&conn, style.id, "style", "细腻 · 长句改", style.description.as_str()).unwrap();
+        assert_eq!(get_overview(&conn, 1).unwrap().project.style_preset, "细腻 · 长句改");
+        // delete active style falls back to another style
+        delete_setting_item(&conn, style.id).unwrap();
+        let active = get_overview(&conn, 1).unwrap().project.style_preset;
+        assert!(!active.is_empty());
+        assert_ne!(active, "细腻 · 长句改");
+        // new project gets its own default styles & active style
+        let np = create_project(&conn, "新书", "").unwrap();
+        assert_eq!(np.style_preset, "冷硬 · 短句");
+        assert_eq!(
+            list_setting_items(&conn, np.id).unwrap().iter().filter(|i| i.type_key == "style").count(),
+            5
+        );
         let _ = std::fs::remove_file(&path);
     }
 
@@ -809,6 +1164,15 @@ mod tests {
         assert_eq!(wc, 8);
         let created = create_chapter(&conn, ov.project.id, "新章").unwrap();
         assert_eq!(created.idx, 6);
+        // delete middle chapter 2 → remaining renumber sequentially, later chapters shifted
+        delete_chapter(&conn, ov.chapters[1].id).unwrap();
+        let after = get_overview(&conn, ov.project.id).unwrap();
+        assert_eq!(after.chapters.len(), 5);
+        assert_eq!(after.chapters[0].idx, 1);
+        assert_eq!(after.chapters[1].title, "旧债");
+        assert_eq!(after.chapters[1].idx, 2);
+        assert_eq!(after.chapters.last().unwrap().idx, 5);
+        assert!(delete_chapter(&conn, 999_999).is_err());
         let (text, title) = export_book(&conn, ov.project.id, "txt").unwrap();
         assert_eq!(title, "雪满弓刀");
         assert!(text.contains("第一段"));
@@ -832,14 +1196,32 @@ mod tests {
         let ov = get_overview(&conn, created.id).unwrap();
         assert_eq!(ov.chapters.len(), 1);
         assert_eq!(ov.chapters[0].title, "开篇");
-        assert!(list_setting_items(&conn, created.id).unwrap().is_empty());
-        assert_eq!(list_setting_items(&conn, 1).unwrap().len(), 6);
+        assert_eq!(list_setting_items(&conn, created.id).unwrap().len(), 5);
+        assert_eq!(list_setting_items(&conn, 1).unwrap().len(), 11);
         let updated = update_project(&conn, created.id, "新书改名", "").unwrap();
         assert_eq!(updated.title, "新书改名");
         assert_eq!(updated.author, "");
         assert!(create_project(&conn, "  ", "").is_err());
         delete_project(&conn, created.id).unwrap();
         assert_eq!(list_projects(&conn).unwrap().len(), 1);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn system_prompt_roundtrip_and_limit() {
+        let (conn, path) = temp_db();
+        assert_eq!(get_system_prompt(&conn, 1).unwrap(), "");
+        set_system_prompt(&conn, 1, "  你是一位武侠小说家。\n保留古意。  ").unwrap();
+        assert_eq!(
+            get_system_prompt(&conn, 1).unwrap(),
+            "你是一位武侠小说家。\n保留古意。"
+        );
+        // per project, not global
+        let np = create_project(&conn, "另一本", "").unwrap();
+        assert_eq!(get_system_prompt(&conn, np.id).unwrap(), "");
+        let too_long = "字".repeat(4001);
+        assert!(set_system_prompt(&conn, 1, &too_long).is_err());
+        assert!(set_system_prompt(&conn, 999_999, "x").is_err());
         let _ = std::fs::remove_file(&path);
     }
 }

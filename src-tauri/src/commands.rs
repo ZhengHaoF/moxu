@@ -47,6 +47,16 @@ pub fn delete_project(state: State<'_, AppState>, project_id: i64) -> Result<(),
     db::delete_project(&conn, project_id)
 }
 
+#[tauri::command]
+pub fn set_project_style(
+    state: State<'_, AppState>,
+    project_id: i64,
+    style_preset: String,
+) -> Result<Project, String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::set_project_style(&conn, project_id, &style_preset)
+}
+
 /* ---------- chapters ---------- */
 
 #[tauri::command]
@@ -82,6 +92,29 @@ pub fn create_chapter(
 }
 
 /* ---------- setting types ---------- */
+
+#[tauri::command]
+pub fn delete_chapter(state: State<'_, AppState>, id: i64) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::delete_chapter(&conn, id)
+}
+
+#[tauri::command]
+pub fn get_system_prompt(state: State<'_, AppState>, project_id: i64) -> Result<String, String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::get_system_prompt(&conn, project_id)
+}
+
+#[tauri::command]
+pub fn set_system_prompt(
+    state: State<'_, AppState>,
+    project_id: i64,
+    content: String,
+) -> Result<String, String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::set_system_prompt(&conn, project_id, &content)?;
+    db::get_system_prompt(&conn, project_id)
+}
 
 #[tauri::command]
 pub fn list_setting_types(state: State<'_, AppState>) -> Result<Vec<SettingType>, String> {
@@ -162,6 +195,36 @@ pub async fn list_models(state: State<'_, AppState>) -> Result<Vec<String>, Stri
     llm::fetch_models(&state.http, &base_url, &api_key).await
 }
 
+/// Test the currently typed endpoint / key / model from the config dialog.
+/// An empty `api_key` falls back to the saved key, matching the dialog's
+/// "留空则保持当前 Key 不变" behaviour.
+#[tauri::command]
+pub async fn test_model(
+    state: State<'_, AppState>,
+    base_url: String,
+    api_key: String,
+    model: String,
+    thinking: String,
+) -> Result<String, String> {
+    let bu = base_url.trim().to_string();
+    if bu.is_empty() {
+        return Err("请先填写接口地址".into());
+    }
+    let md = model.trim().to_string();
+    if md.is_empty() {
+        return Err("请先填写或选择默认模型".into());
+    }
+    let key = if api_key.trim().is_empty() {
+        let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+        db::raw_setting(&conn, "llm_api_key").unwrap_or_default()
+    } else {
+        api_key.trim().to_string()
+    };
+    let started = std::time::Instant::now();
+    llm::test_model(&state.http, &bu, &key, &md, &thinking).await?;
+    Ok(format!("{} ms", started.elapsed().as_millis()))
+}
+
 #[tauri::command]
 pub fn set_app_setting(
     state: State<'_, AppState>,
@@ -174,6 +237,7 @@ pub fn set_app_setting(
         "llm_model",
         "llm_temperature",
         "llm_max_tokens",
+        "llm_thinking",
         "style_preset",
         "auto_context",
         "auto_summary",
@@ -193,6 +257,12 @@ pub fn set_app_setting(
             let n: u32 = value.parse().map_err(|_| "最大输出需为整数".to_string())?;
             if !(64..=32768).contains(&n) {
                 return Err("最大输出需在 64~32768 之间".into());
+            }
+        }
+        "llm_thinking" => {
+            let mode = value.trim().to_ascii_lowercase();
+            if !matches!(mode.as_str(), "" | "auto" | "off" | "low" | "medium" | "high") {
+                return Err("思考模式无效".into());
             }
         }
         "auto_context" | "auto_summary" => {
@@ -273,13 +343,29 @@ pub async fn stream_draft(
 ) -> Result<(), String> {
     // Read everything we need from SQLite before releasing the lock (the
     // guard must not be held across `.await`).
-    let (built, base_url, api_key, model, temperature, max_tokens) = {
+    let (built, base_url, api_key, model, temperature, max_tokens, thinking) = {
         let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
         let chapter = db::get_chapter(&conn, req.chapter_id)?;
         let overview = db::get_overview(&conn, chapter.project_id)?;
         let types = db::list_setting_types(&conn)?;
         let items = db::list_setting_items(&conn, chapter.project_id)?;
-        let app = db::load_app_settings(&conn)?;
+        let mut app = db::load_app_settings(&conn)?;
+        // The active writing style belongs to the novel: use its selected 文风 card
+        // (name + style instructions) instead of the legacy global preset.
+        let active_style = overview.project.style_preset.trim().to_string();
+        if !active_style.is_empty() {
+            let detail = items
+                .iter()
+                .find(|i| i.type_key == "style" && i.name == active_style)
+                .map(|i| i.description.trim().to_string())
+                .filter(|d| !d.is_empty() && d != "（暂无描述）");
+            app.style_preset = match detail {
+                Some(d) => format!("{active_style}（{d}）"),
+                None => active_style,
+            };
+        } else {
+            app.style_preset.clear();
+        }
         let base_url = db::raw_setting(&conn, "llm_base_url").unwrap_or_default();
         let api_key = db::raw_setting(&conn, "llm_api_key").unwrap_or_default();
         let model = db::raw_setting(&conn, "llm_model").unwrap_or_default();
@@ -289,6 +375,7 @@ pub async fn stream_draft(
             .find(|c| c.idx == chapter.idx - 1)
             .cloned();
         let para_index = req.para_index.filter(|i| *i >= 0).map(|i| i as usize);
+        let custom_prompt = db::get_system_prompt(&conn, chapter.project_id).unwrap_or_default();
         let built = context::build(
             &overview.project,
             &chapter,
@@ -299,6 +386,7 @@ pub async fn stream_draft(
             &req.action,
             para_index,
             req.instruction.as_deref(),
+            &custom_prompt,
         );
         (
             built,
@@ -307,6 +395,7 @@ pub async fn stream_draft(
             model,
             app.llm_temperature,
             app.llm_max_tokens.max(64),
+            app.llm_thinking.clone(),
         )
     };
 
@@ -339,6 +428,7 @@ pub async fn stream_draft(
         &built.user,
         Some(temperature),
         max_tokens,
+        &thinking,
         cancel,
         &on_event,
     )

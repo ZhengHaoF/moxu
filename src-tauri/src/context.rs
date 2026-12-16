@@ -45,6 +45,7 @@ pub fn build(
     action: &str,
     para_index: Option<usize>,
     instruction: Option<&str>,
+    custom_prompt: &str,
 ) -> BuiltPrompt {
     let mut ctx_items: Vec<ContextItem> = Vec::new();
     if app.auto_context {
@@ -88,6 +89,11 @@ pub fn build(
     }
     if !app.style_preset.trim().is_empty() {
         system.push_str(&format!("\n文风偏好：{}。\n", app.style_preset.trim()));
+    }
+    if !custom_prompt.trim().is_empty() {
+        system.push_str("\n【作者自定义要求】\n");
+        system.push_str(custom_prompt.trim());
+        system.push('\n');
     }
     system.push_str(
         "\n写作规则：\n1. 只输出小说正文，不要解释、标题、序号或 Markdown 标记。\n2. 保持与原文一致的人称、时态与文风。",
@@ -182,6 +188,7 @@ mod tests {
             llm_model: String::new(),
             llm_temperature: 0.8,
             llm_max_tokens: 2048,
+            llm_thinking: String::new(),
             style_preset: "冷硬 · 短句".into(),
             auto_context: true,
             auto_summary: true,
@@ -196,6 +203,7 @@ mod tests {
             title: "雪满弓刀".into(),
             author: String::new(),
             status: String::new(),
+            style_preset: "冷硬 · 短句".into(),
         };
         let chapter = Chapter {
             id: 1,
@@ -225,7 +233,7 @@ mod tests {
     #[test]
     fn polish_prompt_uses_target_paragraph_only() {
         let (project, chapter, types, items) = sample();
-        let built = build(&project, &chapter, None, &types, &items, &app(), "润色", Some(1), None);
+        let built = build(&project, &chapter, None, &types, &items, &app(), "润色", Some(1), None, "");
         assert!(built.system.contains("雪满弓刀"));
         assert!(built.system.contains("谢无咎"));
         assert!(built.system.contains("冷硬 · 短句"));
@@ -247,9 +255,39 @@ mod tests {
             "续写",
             Some(0),
             Some("写紧张一点"),
+            "",
         );
         assert!(built.user.contains("第一段"));
         assert!(!built.user.contains("第二段"));
         assert!(built.user.contains("写紧张一点"));
+    }
+
+    #[test]
+    fn custom_system_prompt_is_appended_before_writing_rules() {
+        let (project, chapter, types, items) = sample();
+        let built = build(
+            &project,
+            &chapter,
+            None,
+            &types,
+            &items,
+            &app(),
+            "续写",
+            None,
+            None,
+            "  你是一位古典武侠小说家，多用短句，少用比喻。  ",
+        );
+        assert!(built.system.contains("【作者自定义要求】"));
+        assert!(built.system.contains("你是一位古典武侠小说家，多用短句，少用比喻。"));
+        let custom_pos = built.system.find("【作者自定义要求】").unwrap();
+        let rules_pos = built.system.find("写作规则：").unwrap();
+        assert!(custom_pos < rules_pos);
+        // Built-in format rules and context are still kept.
+        assert!(built.system.contains("只输出小说正文"));
+        assert!(built.system.contains("谢无咎"));
+
+        // Blank prompt leaves the system message unchanged.
+        let plain = build(&project, &chapter, None, &types, &items, &app(), "续写", None, None, "   ");
+        assert!(!plain.system.contains("【作者自定义要求】"));
     }
 }

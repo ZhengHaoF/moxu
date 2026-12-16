@@ -7,6 +7,7 @@ pub struct Project {
     pub title: String,
     pub author: String,
     pub status: String,
+    pub style_preset: String,
 }
 
 #[derive(Serialize, Clone)]
@@ -80,6 +81,9 @@ pub struct AppSettings {
     pub llm_model: String,
     pub llm_temperature: f64,
     pub llm_max_tokens: u32,
+    /// "": follow the model's own default; "off": disable reasoning;
+    /// "low" | "medium" | "high": ask reasoning models for that effort.
+    pub llm_thinking: String,
     pub style_preset: String,
     pub auto_context: bool,
     pub auto_summary: bool,

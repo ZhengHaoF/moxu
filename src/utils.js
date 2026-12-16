@@ -1,22 +1,3 @@
-export const state = {
-  projects: [],
-  projectId: null,
-  overview: null,
-  chapter: null,
-  paras: [],
-  selectedIdx: -1,
-  editing: false,
-  setTypes: [],
-  setItems: [],
-  activeSetType: 'all',
-  appSettings: null,
-  stream: emptyStream(),
-};
-
-export function emptyStream() {
-  return { requestId: null, action: null, paraIndex: null, full: '', busy: false, req: null };
-}
-
 export function friendlyErr(e) {
   if (typeof e === 'string') return e;
   if (e && typeof e === 'object' && 'message' in e) return String(e.message);
@@ -46,11 +27,21 @@ export function toCn(n) {
   return String(n);
 }
 
-export function typeLabel(key) {
-  const t = state.setTypes.find((x) => x.key === key);
-  return t ? t.label : '';
-}
-
 export function avaClassOf(key) {
   return ['char', 'place', 'item', 'faction'].includes(key) ? key : 'other';
 }
+
+export function detectAction(text) {
+  if (/扩写|展开|细节/.test(text)) return '扩写';
+  if (/润色|改表达/.test(text)) return '润色';
+  if (/改写|换视角|换语气|压缩|拉长/.test(text)) return '改写';
+  return '续写';
+}
+
+export const COVERS = [
+  'linear-gradient(135deg, #2e3b3c, #1a2425)',
+  'linear-gradient(135deg, #b4432e, #7f2d1f)',
+  'linear-gradient(135deg, #3d5a5b, #243a3b)',
+  'linear-gradient(135deg, #a8842c, #77591b)',
+  'linear-gradient(135deg, #5a4a8a, #3b3060)',
+];

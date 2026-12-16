@@ -92,6 +92,171 @@ fn truncate(s: &str, n: usize) -> String {
     out
 }
 
+/// Add reasoning controls to an OpenAI-compatible request body.
+/// Different providers name this differently (Zhipu `thinking.type`, Qwen
+/// `enable_thinking`, OpenAI/OpenRouter `reasoning_effort`), so we send the
+/// common variants together; `post_with_thinking` retries without them when
+/// the provider rejects unknown parameters.
+pub fn apply_thinking(payload: &mut Value, thinking: &str) -> bool {
+    let mode = thinking.trim().to_ascii_lowercase();
+    if mode.is_empty() || mode == "auto" {
+        return false;
+    }
+    let Some(obj) = payload.as_object_mut() else {
+        return false;
+    };
+    match mode.as_str() {
+        "off" => {
+            obj.insert("thinking".into(), json!({ "type": "disabled" }));
+            obj.insert("enable_thinking".into(), json!(false));
+            obj.insert("reasoning_effort".into(), json!("none"));
+            true
+        }
+        "low" | "medium" | "high" => {
+            obj.insert("thinking".into(), json!({ "type": "enabled" }));
+            obj.insert("enable_thinking".into(), json!(true));
+            obj.insert("reasoning_effort".into(), json!(mode));
+            true
+        }
+        _ => false,
+    }
+}
+
+fn should_retry_plain(status: u16, body: &str) -> bool {
+    if status != 400 && status != 422 {
+        return false;
+    }
+    let b = body.to_ascii_lowercase();
+    if b.contains("thinking") || b.contains("reasoning") || b.contains("enable_thinking") {
+        return true;
+    }
+    let unknown = b.contains("unknown")
+        || b.contains("unrecognized")
+        || b.contains("unexpected")
+        || b.contains("unsupported")
+        || b.contains("not supported")
+        || b.contains("extra")
+        || b.contains("未知")
+        || b.contains("不支持");
+    unknown
+        && (b.contains("param")
+            || b.contains("argument")
+            || b.contains("field")
+            || b.contains("参数"))
+}
+
+/// POST a chat completion body with the requested reasoning mode, falling back
+/// once to the plain body when the provider rejects the reasoning fields.
+async fn post_with_thinking(
+    http: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    accept: &str,
+    base_payload: &Value,
+    thinking: &str,
+    timeout: Option<std::time::Duration>,
+) -> Result<reqwest::Response, (Option<u16>, String)> {
+    let mut payload = base_payload.clone();
+    let enhanced = apply_thinking(&mut payload, thinking);
+    let send = |body: &Value| {
+        let mut req = http
+            .post(endpoint(base_url))
+            .header("Authorization", format!("Bearer {}", api_key.trim()))
+            .header("Accept", accept)
+            .json(body);
+        if let Some(t) = timeout {
+            req = req.timeout(t);
+        }
+        req.send()
+    };
+    let resp = send(&payload)
+        .await
+        .map_err(|e| (None, format!("连接失败：{e}")))?;
+    if resp.status().is_success() {
+        return Ok(resp);
+    }
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    if enhanced && should_retry_plain(status.as_u16(), &body) {
+        let retry = send(base_payload)
+            .await
+            .map_err(|e| (None, format!("连接失败：{e}")))?;
+        if retry.status().is_success() {
+            return Ok(retry);
+        }
+        let st = retry.status();
+        let b = retry.text().await.unwrap_or_default();
+        return Err((Some(st.as_u16()), b));
+    }
+    Err((Some(status.as_u16()), body))
+}
+
+fn http_error_message(status: u16, body: &str, max_chars: usize) -> String {
+    let parsed = serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| {
+            v.pointer("/error/message")
+                .and_then(|x| x.as_str())
+                .or_else(|| v.get("message").and_then(|x| x.as_str()))
+                .map(|s| s.to_string())
+        })
+        .filter(|s| !s.trim().is_empty());
+    let msg = parsed.unwrap_or_else(|| truncate(body.trim(), max_chars));
+    format!("接口返回 {}：{}", status, truncate(msg.trim(), max_chars))
+}
+
+/// Send a minimal non-streaming chat completion to check that the endpoint,
+/// API key and model id work together (used by the「测试」button in model config).
+pub async fn test_model(
+    http: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    thinking: &str,
+) -> Result<(), String> {
+    let payload = json!({
+        "model": model,
+        "messages": [{ "role": "user", "content": "ping" }],
+        "max_tokens": 16,
+        "temperature": 0,
+        "stream": false
+    });
+    let resp = match post_with_thinking(
+        http,
+        base_url,
+        api_key,
+        "application/json",
+        &payload,
+        thinking,
+        Some(std::time::Duration::from_secs(30)),
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err((None, msg)) => return Err(msg),
+        Err((Some(status), body)) => return Err(http_error_message(status, &body, 200)),
+    };
+    let text = resp.text().await.unwrap_or_default();
+    let v: Value =
+        serde_json::from_str(&text).map_err(|e| format!("响应解析失败：{e}"))?;
+    if let Some(err) = v.get("error").filter(|e| !e.is_null()) {
+        let msg = err
+            .get("message")
+            .and_then(|x| x.as_str())
+            .unwrap_or("接口返回错误");
+        return Err(msg.to_string());
+    }
+    let choices_ok = v
+        .get("choices")
+        .and_then(|c| c.as_array())
+        .map(|a| !a.is_empty())
+        .unwrap_or(false);
+    if !choices_ok {
+        return Err("接口可访问，但响应里没有 choices（可能不是 OpenAI 兼容接口）".into());
+    }
+    Ok(())
+}
+
 /// Stream a chat completion from an OpenAI-compatible endpoint and forward
 /// SSE deltas over the Tauri channel. All failures are reported through an
 /// `Error` event so the frontend has a single handling path.
@@ -105,6 +270,7 @@ pub async fn stream_chat(
     user: &str,
     temperature: Option<f64>,
     max_tokens: u32,
+    thinking: &str,
     cancel: Arc<AtomicBool>,
     channel: &Channel<StreamEvent>,
 ) {
@@ -132,32 +298,29 @@ pub async fn stream_chat(
         }
     }
 
-    let resp = http
-        .post(endpoint(base_url))
-        .header("Authorization", format!("Bearer {}", api_key.trim()))
-        .header("Accept", "text/event-stream")
-        .json(&payload)
-        .send()
-        .await;
-
-    let resp = match resp {
+    let resp = match post_with_thinking(
+        http,
+        base_url,
+        api_key,
+        "text/event-stream",
+        &payload,
+        thinking,
+        None,
+    )
+    .await
+    {
         Ok(r) => r,
-        Err(e) => {
+        Err((None, msg)) => {
+            emit(StreamEvent::Error { message: msg });
+            return;
+        }
+        Err((Some(status), body)) => {
             emit(StreamEvent::Error {
-                message: format!("连接失败：{e}"),
+                message: http_error_message(status, &body, 300),
             });
             return;
         }
     };
-
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        emit(StreamEvent::Error {
-            message: format!("接口返回 {}：{}", status.as_u16(), truncate(body.trim(), 300)),
-        });
-        return;
-    }
 
     let mut stream = resp.bytes_stream();
     let mut buf: Vec<u8> = Vec::new();
@@ -256,5 +419,27 @@ mod tests {
             models_endpoint("http://host/v1/chat/completions"),
             "http://host/v1/models"
         );
+    }
+
+    #[test]
+    fn thinking_flags_shape_payload_and_retry_detection() {
+        let mut p = json!({ "model": "m" });
+        assert!(!apply_thinking(&mut p, ""));
+        assert!(p.get("thinking").is_none());
+        assert!(apply_thinking(&mut p, "off"));
+        assert_eq!(p["thinking"]["type"], "disabled");
+        assert_eq!(p["enable_thinking"], false);
+        assert_eq!(p["reasoning_effort"], "none");
+
+        let mut q = json!({ "model": "m" });
+        assert!(apply_thinking(&mut q, "low"));
+        assert_eq!(q["thinking"]["type"], "enabled");
+        assert_eq!(q["enable_thinking"], true);
+        assert_eq!(q["reasoning_effort"], "low");
+
+        assert!(should_retry_plain(400, "Unrecognized request argument supplied: thinking"));
+        assert!(should_retry_plain(400, "Unknown parameter: reasoning_effort"));
+        assert!(!should_retry_plain(400, "max_tokens is too large"));
+        assert!(!should_retry_plain(401, "thinking error"));
     }
 }
