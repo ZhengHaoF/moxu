@@ -125,6 +125,20 @@ export function LibraryPage() {
   const isPromptTab = activeSetType === 'prompt';
   const tabs = [PROMPT_TAB, ...setTypes.filter((t) => t.key !== PROMPT_TAB.key)];
 
+  // 下方内容切换动效：按 tab 顺序决定新内容从右侧还是左侧轻轻进入。
+  const panelIdx = tabs.findIndex((t) => t.key === activeSetType);
+  const prevPanelIdx = useRef(-1);
+  const panelFromRight = panelIdx >= prevPanelIdx.current;
+  useEffect(() => {
+    prevPanelIdx.current = panelIdx;
+  }, [panelIdx]);
+
+  // 切到新分类时回到页面顶部，避免停在上一分类的滚动位置。
+  useEffect(() => {
+    const page = document.getElementById('page-settings');
+    if (page) page.scrollTop = 0;
+  }, [activeSetType]);
+
   // When custom categories overflow the row, keep the selected tab visible.
   useEffect(() => {
     const seg = segRef.current;
@@ -213,6 +227,10 @@ export function LibraryPage() {
           />
         </div>
       </div>
+      <div
+        key={activeSetType}
+        className={'set-panel ' + (panelFromRight ? 'from-right' : 'from-left')}
+      >
       {isPromptTab ? (
         <PromptEditor />
       ) : (
@@ -248,6 +266,7 @@ export function LibraryPage() {
           </button>
         </div>
       )}
+      </div>
     </>
   );
 }
