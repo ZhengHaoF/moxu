@@ -86,11 +86,11 @@ export function OutlineEditorDialog({ chapterId }) {
       return false;
     }
     if (requireOutline && !outline.trim()) {
-      toast('请先填写本章纲，再让 AI 按纲写作');
+      toast('请先填写本章梗概，再让 AI 写正文');
       return false;
     }
     if (outlineChars > 4000) {
-      toast('章纲最多 4000 字');
+      toast('章节梗概最多 4000 字');
       return false;
     }
     setBusy(true);
@@ -115,7 +115,7 @@ export function OutlineEditorDialog({ chapterId }) {
   const save = async () => {
     if (await persist(false)) {
       closeDialog();
-      toast('章纲已保存');
+      toast('章节梗概已保存');
     }
   };
 
@@ -129,14 +129,14 @@ export function OutlineEditorDialog({ chapterId }) {
       '续写',
       null,
       hasContent
-        ? '请继续按照【本章细纲】推进后续情节，紧接现有正文续写，不要重复已写内容。'
-        : '请严格按照【本章细纲】写出本章正文，完整展开所有情节节拍，只输出正文，不要复述细纲。'
+        ? '请依据【本章梗概】继续推进后续情节，紧接现有正文续写，不要重复已写内容。'
+        : '请依据【本章梗概】写出本章正文，可按叙事需要安排场面与过渡，不必逐条照搬梗概，只输出正文。'
     );
   };
 
   const extractOutline = async () => {
     if (!hasContent) {
-      toast('本章还没有正文，无法提炼章纲');
+      toast('本章还没有正文，无法生成章节梗概');
       return;
     }
     if (!(await persist(false))) return;
@@ -185,13 +185,13 @@ export function OutlineEditorDialog({ chapterId }) {
       </div>
       <div className="dlg-field">
         <div className="dlg-label">
-          本章章纲 <span className="dlg-sub">每行一个情节节拍；AI 会按它写正文</span>
+          本章梗概 <span className="dlg-sub">用一段话写本章会发生什么；AI 会据此写正文</span>
         </div>
         <textarea
           className="outline-edit"
           value={outline}
           onChange={(e) => setOutline(e.target.value)}
-          placeholder={'如：\n- 谢无咎回到渡口，发现灯还亮着\n- 猫与半块冷饼，交代三年流亡\n- 远处有人认出残铁剑'}
+          placeholder={'如：\n凌晨警报响起，林川在电梯口被灰衣人叫出编号，对方称测试提前；他想起纸条的警告，仍跟进电梯。灰衣人宣布他通过第一轮，电梯停在十三楼，走廊尽头的大门开着，传出说话声。'}
           maxLength={4000}
           rows={7}
           spellCheck={false}
@@ -202,16 +202,16 @@ export function OutlineEditorDialog({ chapterId }) {
             type="button"
             className="oa-link"
             disabled={busy || !hasContent}
-            title={hasContent ? '根据本章正文提炼章纲' : '本章还没有正文'}
+            title={hasContent ? '根据本章正文生成章节梗概' : '本章还没有正文'}
             onClick={extractOutline}
           >
-            {hasContent ? '从正文提炼章纲' : '正文为空，无法提炼'}
+            {hasContent ? '从正文生成梗概' : '正文为空，无法生成'}
           </button>
         </div>
       </div>
       <div className="outline-actions">
         <button type="button" className="outline-ai-btn" disabled={busy} onClick={writeByOutline}>
-          {hasContent ? '按纲续写' : '按纲写正文'}
+          {hasContent ? '按梗概续写' : '按梗概写正文'}
         </button>
         <button type="button" className="outline-go-btn" disabled={busy} onClick={goWrite}>
           去写这一章

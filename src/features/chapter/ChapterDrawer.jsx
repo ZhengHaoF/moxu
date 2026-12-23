@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useAppStore } from '../../store/appStore';
 import { openDialog } from '../../store/uiStore';
-import { BackIcon, HomeIcon, PlusIcon } from '../../components/ui/Icons';
+import { BackIcon, PlusIcon } from '../../components/ui/Icons';
 import { GlassButton } from '../../components/liquid-glass/glass-button.tsx';
 import { COVERS } from '../../utils';
 
@@ -13,7 +13,6 @@ export function ChapterDrawer() {
   const overview = useAppStore((s) => s.overview);
   const chapter = useAppStore((s) => s.chapter);
   const closeDrawer = useAppStore((s) => s.closeDrawer);
-  const showHome = useAppStore((s) => s.showHome);
   const openChapter = useAppStore((s) => s.openChapter);
   const deleteChapter = useAppStore((s) => s.deleteChapter);
 
@@ -114,18 +113,18 @@ export function ChapterDrawer() {
       <div className={'drawer' + (drawerOpen ? ' show' : '')}>
         <div className="drawer-head">
         <div className="drawer-nav">
-          <button className="drawer-pill" title="返回" onClick={closeDrawer}>
-            <BackIcon />
-            <span>返回</span>
-          </button>
-          <button
-            className="drawer-pill"
-            title="我的小说"
-            onClick={() => showHome().catch(() => {})}
+          <GlassButton
+            size="sm"
+            className="drawer-back"
+            backdrop=".drawer"
+            tint={0.5}
+            icon={<BackIcon />}
+            iconPosition="start"
+            title="返回"
+            onClick={closeDrawer}
           >
-            <HomeIcon />
-            <span>我的小说</span>
-          </button>
+            返回
+          </GlassButton>
         </div>
         <div className="drawer-book">
           <div className="bk-cover" style={{ background: cover }}>
@@ -159,46 +158,58 @@ export function ChapterDrawer() {
           {!chapters.length && (
             <div className="chap-empty">还没有章节，点下方按钮新建第一章</div>
           )}
-          {chapters.map((c) => (
-            <div key={c.id} className="chap-swipe">
-              <button
-                className="chap-del"
-                tabIndex={openId === c.id ? 0 : -1}
-                aria-label={'删除章节：' + c.title}
-                onClick={() => removeChapter(c)}
-              >
-                删除
-              </button>
-              <div
-                className={
-                  'chap-item' +
-                  (chapter && chapter.id === c.id ? ' cur' : '') +
-                  (drag && drag.id === c.id ? ' dragging' : '')
-                }
-                style={{ transform: `translateX(${offsetOf(c.id)}px)` }}
-                onPointerDown={(e) => startSwipe(e, c)}
-                onPointerMove={moveSwipe}
-                onPointerUp={endSwipe}
-                onPointerCancel={endSwipe}
-                onClick={() => {
-                  if (Date.now() < suppressClickUntil.current) return;
-                  if (openId != null) {
-                    setOpenId(null);
-                    return;
+          {!!chapters.length && (
+            <div className="chap-panel">
+              {chapters.map((c) => (
+                <div
+                  key={c.id}
+                  className={
+                    'chap-swipe' +
+                    (openId === c.id || (drag && drag.id === c.id) ? ' swiped' : '')
                   }
-                  closeDrawer();
-                  openChapter(c.id);
-                }}
-              >
-                <span className="no">{String(c.idx).padStart(2, '0')}</span>
-                <span className="chap-main">
-                  <span className="nm">{c.title}</span>
-                  <span className="wc">{(c.wordCount || 0).toLocaleString()} 字</span>
-                </span>
-                <span className={'st is-' + c.status}>{STATUS_LABEL[c.status] || c.status}</span>
-              </div>
+                >
+                  <button
+                    className="chap-del"
+                    tabIndex={openId === c.id ? 0 : -1}
+                    aria-label={'删除章节：' + c.title}
+                    onClick={() => removeChapter(c)}
+                  >
+                    删除
+                  </button>
+                  <div
+                    className={
+                      'chap-item' +
+                      (chapter && chapter.id === c.id ? ' cur' : '') +
+                      (drag && drag.id === c.id ? ' dragging' : '')
+                    }
+                    style={{ transform: `translateX(${offsetOf(c.id)}px)` }}
+                    onPointerDown={(e) => startSwipe(e, c)}
+                    onPointerMove={moveSwipe}
+                    onPointerUp={endSwipe}
+                    onPointerCancel={endSwipe}
+                    onClick={() => {
+                      if (Date.now() < suppressClickUntil.current) return;
+                      if (openId != null) {
+                        setOpenId(null);
+                        return;
+                      }
+                      closeDrawer();
+                      openChapter(c.id);
+                    }}
+                  >
+                    <span className="no">{String(c.idx).padStart(2, '0')}</span>
+                    <span className="chap-main">
+                      <span className="nm">{c.title}</span>
+                      <span className="wc">{(c.wordCount || 0).toLocaleString()} 字</span>
+                    </span>
+                    <span className={'st is-' + c.status}>
+                      {STATUS_LABEL[c.status] || c.status}
+                    </span>
+                  </div>
+                </div>
+              ))}
             </div>
-          ))}
+          )}
         </div>
         <div className="drawer-foot">
           <GlassButton

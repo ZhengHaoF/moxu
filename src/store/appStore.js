@@ -45,7 +45,7 @@ function finishOutlineStream(requestId, text, set, get) {
       busy: false,
       full,
       done: hasContent,
-      status: hasContent ? '提炼完毕' : '没有内容',
+      status: hasContent ? '生成完毕' : '没有内容',
       error: '',
     },
   }));
@@ -63,7 +63,7 @@ function handleOutlineStreamEvent(requestId, ev, set, get) {
         outlineAi: {
           ...s.outlineAi,
           full: s.outlineAi.full + (ev.text || ''),
-          status: '提炼中…',
+          status: '生成中…',
         },
       }));
       break;
@@ -283,6 +283,17 @@ export const useAppStore = create((set, get) => ({
     return saved || '';
   },
 
+  async saveGenWords(words) {
+    const pid = get().projectId;
+    if (!pid) return 400;
+    const saved = await api.setGenWords(pid, words);
+    const ov = get().overview;
+    if (ov && ov.project && ov.project.id === pid) {
+      set({ overview: { ...ov, project: { ...ov.project, genWords: saved } } });
+    }
+    return saved;
+  },
+
   async openChapter(id) {
     if (get().editing) {
       await get().commitEdit();
@@ -420,7 +431,7 @@ export const useAppStore = create((set, get) => ({
     const meta = ov?.chapters.find((c) => c.id === chapterId);
     if (!meta) return;
     if (!meta.wordCount) {
-      toast('本章还没有正文，无法提炼章纲');
+      toast('本章还没有正文，无法生成章节梗概');
       return;
     }
     if (get().outlineAi.busy) get().cancelOutlineAiStream();
@@ -489,9 +500,9 @@ export const useAppStore = create((set, get) => ({
     const generated = d.full.trim();
     const existing = (meta.outline || '').trim();
     const next =
-      mode === 'append' && existing ? existing + '\n' + generated : generated;
+      mode === 'append' && existing ? existing + '\n\n' + generated : generated;
     if (Array.from(next).length > 4000) {
-      toast('章纲最多 4000 字，请先精简再应用');
+      toast('章节梗概最多 4000 字，请先精简再应用');
       return;
     }
     try {
@@ -502,9 +513,9 @@ export const useAppStore = create((set, get) => ({
         set({ chapter: { ...cur, outline: next } });
       }
       set({ outlineAi: emptyOutlineAi() });
-      toast(mode === 'append' && existing ? '已追加到章纲' : '已替换章纲');
+      toast(mode === 'append' && existing ? '已追加到梗概' : '已替换梗概');
     } catch (e) {
-      toast('保存章纲失败：' + friendlyErr(e));
+      toast('保存梗概失败：' + friendlyErr(e));
     }
   },
 

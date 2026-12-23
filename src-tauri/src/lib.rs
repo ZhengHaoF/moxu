@@ -53,6 +53,8 @@ pub fn run() {
             commands::stream_chapter_outline,
             commands::get_system_prompt,
             commands::set_system_prompt,
+            commands::get_gen_words,
+            commands::set_gen_words,
             commands::list_setting_types,
             commands::add_setting_type,
             commands::delete_setting_type,

@@ -46,7 +46,7 @@ export function OutlineAiPanel() {
     <div className={'outline-ai' + (ai.open ? ' show' : '')}>
       <div className="draft-head">
         {ai.busy && <span className="dot" />}
-        <span className="title">AI 提炼章纲{ai.chapterTitle ? ` · ${ai.chapterTitle}` : ''}</span>
+        <span className="title">AI 生成章节梗概{ai.chapterTitle ? ` · ${ai.chapterTitle}` : ''}</span>
         <span className="status">{ai.status}</span>
         <button className="icon-btn" style={{ marginLeft: 4 }} title="关闭" onClick={closeOutlineAi}>
           <CloseIcon />
@@ -56,7 +56,7 @@ export function OutlineAiPanel() {
         {body}
       </div>
       <div className="outline-ai-tip">
-        只写入本章章纲，不会改动正文。请检查后再应用。
+        只写入本章梗概，不会改动正文。请检查后再应用。
       </div>
       <div className="draft-foot outline-ai-foot">
         <button className="oa-btn" disabled={ai.busy} onClick={retryOutlineAi}>
@@ -77,7 +77,7 @@ export function OutlineAiPanel() {
           disabled={!canApply}
           onClick={() => applyOutlineAi('replace')}
         >
-          替换章纲
+          替换梗概
         </button>
       </div>
     </div>

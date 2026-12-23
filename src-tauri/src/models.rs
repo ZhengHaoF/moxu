@@ -8,6 +8,8 @@ pub struct Project {
     pub author: String,
     pub status: String,
     pub style_preset: String,
+    /// Target word count for a single AI generation (100–1500, step 50 in UI).
+    pub gen_words: i64,
 }
 
 #[derive(Serialize, Clone)]

@@ -129,6 +129,19 @@ pub fn set_system_prompt(
 }
 
 #[tauri::command]
+pub fn get_gen_words(state: State<'_, AppState>, project_id: i64) -> Result<i64, String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::get_gen_words(&conn, project_id)
+}
+
+/// Save how many words one AI generation should target (100–1500, per novel).
+#[tauri::command]
+pub fn set_gen_words(state: State<'_, AppState>, project_id: i64, words: i64) -> Result<i64, String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::set_gen_words(&conn, project_id, words)
+}
+
+#[tauri::command]
 pub fn list_setting_types(state: State<'_, AppState>) -> Result<Vec<SettingType>, String> {
     let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
     db::list_setting_types(&conn)
@@ -347,7 +360,7 @@ pub fn backup_db(state: State<'_, AppState>) -> Result<String, String> {
 
 /* ---------- streaming draft ---------- */
 
-/// Extract a concise plot-beat outline from an already written chapter.
+/// Write a chapter synopsis (章节梗概) for an already written chapter.
 /// Shares the stream registry/cancel machinery with `stream_draft`, but never
 /// touches chapter content — the frontend previews the result and writes it to
 /// `chapters.outline` only after the author confirms.
@@ -365,7 +378,7 @@ pub async fn stream_chapter_outline(
         let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
         let chapter = db::get_chapter(&conn, chapter_id)?;
         if chapter.content.trim().is_empty() {
-            return Err("本章还没有正文，无法提炼章纲".into());
+            return Err("本章还没有正文，无法生成章节梗概".into());
         }
         let overview = db::get_overview(&conn, chapter.project_id)?;
         let app = db::load_app_settings(&conn)?;
@@ -373,11 +386,11 @@ pub async fn stream_chapter_outline(
         let api_key = db::raw_setting(&conn, "llm_api_key").unwrap_or_default();
         let model = db::raw_setting(&conn, "llm_model").unwrap_or_default();
         let system = format!(
-            "你是一位中文小说编辑助手，正在协助作者整理长篇小说《{}》的章节细纲。\n\n任务要求：\n1. 只做忠实提炼，不改变视角，不续写、不补写、不编造正文里没有出现的情节。\n2. 只输出细纲节拍列表，不要解释、不要标题、不要 Markdown 标记，也不要「以下是大纲」之类的开场白。\n3. 每条节拍单独一行，以「- 」开头，按情节发生顺序排列。",
+            "你是一位中文小说编辑，负责为已完稿章节写「章节梗概」，供作者回看，也供 AI 写正文时作为依据。长篇小说名为《{}》。\n\n任务要求：\n1. 用一段连贯的话概括本章：谁、想要什么、遇到了什么、发生了什么转折、结果如何、结尾留下什么钩子。\n2. 写清因果与主线，不要按时间顺序逐场景复述；不摘抄对话，不引用原文句子；非关键的时间、地点、道具细节可以省略，人物名保留。\n3. 只写正文里已经发生的事，不续写、不猜测、不评价。\n4. 篇幅约 80～160 字，只输出这一段梗概，不要分点、不要分段、不要标题、不要 Markdown 标记，也不要「以下是梗概」之类的开场白。",
             overview.project.title
         );
         let user = format!(
-            "【章节】第{}章 {}\n\n【已有正文】\n{}\n\n【任务】把以上正文提炼成 3～8 条情节节拍，每条不超过 40 字，只写已经发生的事实。",
+            "【章节】第{}章 {}\n\n【已有正文】\n{}\n\n【任务】用一段 80～160 字的话概括本章梗概，聚焦主线、转折与结尾钩子，不要分点、不要抄对话。",
             chapter.idx,
             chapter.title,
             chapter.content.trim()
@@ -388,7 +401,8 @@ pub async fn stream_chapter_outline(
             base_url,
             api_key,
             model,
-            app.llm_temperature,
+            // Synopsis extraction should stay faithful; keep it cooler than prose drafting.
+            app.llm_temperature.min(0.5),
             app.llm_max_tokens.max(512),
             app.llm_thinking,
         )

@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { GlassTabs } from '../../components/liquid-glass/glass-tabs.tsx';
 import { GlassCard } from '../../components/liquid-glass/glass-card.tsx';
+import { RangeSlider } from '../../components/liquid-glass/controls/RangeSlider.tsx';
 import { useAppStore } from '../../store/appStore';
 import { openDialog, toast } from '../../store/uiStore';
 import { avaClassOf, friendlyErr } from '../../utils';
 
 const PROTECTED_TABS = ['char', 'style', 'prompt'];
-const PROMPT_TAB = { key: 'prompt', label: '提示词' };
+const PROMPT_TAB = { key: 'prompt', label: '设定' };
 
 function SettingCard({ item, typeLabelText, styleMode, active, onEdit, onSelectStyle }) {
   const cls = avaClassOf(item.typeKey);
@@ -56,21 +57,31 @@ function SettingCard({ item, typeLabelText, styleMode, active, onEdit, onSelectS
 function PromptEditor() {
   const systemPrompt = useAppStore((s) => s.systemPrompt);
   const saveSystemPrompt = useAppStore((s) => s.saveSystemPrompt);
+  const savedWords = useAppStore((s) => s.overview?.project?.genWords ?? 400);
+  const saveGenWords = useAppStore((s) => s.saveGenWords);
   const [text, setText] = useState(systemPrompt || '');
+  const [words, setWords] = useState(savedWords);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     setText(systemPrompt || '');
   }, [systemPrompt]);
 
-  const dirty = text !== (systemPrompt || '');
+  useEffect(() => {
+    setWords(savedWords);
+  }, [savedWords]);
+
+  const promptDirty = text !== (systemPrompt || '');
+  const wordsDirty = words !== savedWords;
+  const dirty = promptDirty || wordsDirty;
 
   const save = async () => {
     if (saving || !dirty) return;
     setSaving(true);
     try {
-      await saveSystemPrompt(text);
-      toast('提示词已保存');
+      if (promptDirty) await saveSystemPrompt(text);
+      if (wordsDirty) await saveGenWords(words);
+      toast('设定已保存');
     } catch (e) {
       toast('保存失败：' + friendlyErr(e));
     } finally {
@@ -95,10 +106,27 @@ function PromptEditor() {
         rows={10}
         spellCheck={false}
       />
+      <div className="prompt-count-row">
+        <span className="prompt-count">提示词 {text.length} / 4000 字</span>
+      </div>
+      <div className="prompt-words">
+        <RangeSlider
+          label="每次生成字数 · 100～1500 字"
+          value={words}
+          onChange={setWords}
+          min={100}
+          max={1500}
+          step={50}
+          color="#b4432e"
+          size="md"
+        />
+        <div className="prompt-words-sub">
+          作用于「按梗概写正文」与「续写」：每次让 AI 生成多少字。润色、改写、扩写、问一句不受影响。
+        </div>
+      </div>
       <div className="prompt-foot">
-        <span className="prompt-count">{text.length} / 4000</span>
         <button className="prompt-save" disabled={!dirty || saving} onClick={save}>
-          {saving ? '保存中…' : dirty ? '保存提示词' : '已保存'}
+          {saving ? '保存中…' : dirty ? '保存设定' : '已保存'}
         </button>
       </div>
       <div className="prompt-hint">

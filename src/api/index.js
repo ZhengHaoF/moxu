@@ -18,6 +18,8 @@ export const api = {
     invoke('update_chapter_meta', { id, title, outline, status }),
   getSystemPrompt: (projectId) => invoke('get_system_prompt', { projectId }),
   setSystemPrompt: (projectId, content) => invoke('set_system_prompt', { projectId, content }),
+  getGenWords: (projectId) => invoke('get_gen_words', { projectId }),
+  setGenWords: (projectId, words) => invoke('set_gen_words', { projectId, words }),
 
   /* setting library */
   listSettingTypes: () => invoke('list_setting_types'),

@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS projects (
   status TEXT NOT NULL DEFAULT '长篇 · 连载中',
   style_preset TEXT NOT NULL DEFAULT '',
   system_prompt TEXT NOT NULL DEFAULT '',
+  gen_words INTEGER NOT NULL DEFAULT 400,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -92,6 +93,7 @@ pub fn open_and_init(path: &Path) -> Result<Connection, String> {
     }
     migrate_style_preset(&conn)?;
     migrate_system_prompt(&conn)?;
+    migrate_gen_words(&conn)?;
     migrate_chapter_outline(&conn)?;
     apply_dev_seed(&conn)?;
     // Reasoning models can spend the whole budget on thinking; bump the old
@@ -222,6 +224,66 @@ fn migrate_system_prompt(conn: &Connection) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// One-time / idempotent migration: add `projects.gen_words` on old databases.
+fn migrate_gen_words(conn: &Connection) -> Result<(), String> {
+    let mut has_col = false;
+    {
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(projects)")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .map_err(|e| e.to_string())?;
+        for n in rows {
+            if n.map_err(|e| e.to_string())? == "gen_words" {
+                has_col = true;
+            }
+        }
+    }
+    if !has_col {
+        conn.execute(
+            "ALTER TABLE projects ADD COLUMN gen_words INTEGER NOT NULL DEFAULT 400",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+pub const GEN_WORDS_MIN: i64 = 100;
+pub const GEN_WORDS_MAX: i64 = 1500;
+pub const GEN_WORDS_DEFAULT: i64 = 400;
+
+pub fn get_gen_words(conn: &Connection, project_id: i64) -> Result<i64, String> {
+    let words: i64 = conn
+        .query_row(
+            "SELECT gen_words FROM projects WHERE id = ?1",
+            params![project_id],
+            |r| r.get(0),
+        )
+        .map_err(|_| "作品不存在".to_string())?;
+    Ok(words.clamp(GEN_WORDS_MIN, GEN_WORDS_MAX))
+}
+
+pub fn set_gen_words(conn: &Connection, project_id: i64, words: i64) -> Result<i64, String> {
+    if !(GEN_WORDS_MIN..=GEN_WORDS_MAX).contains(&words) {
+        return Err(format!(
+            "每次生成字数需在 {}～{} 之间",
+            GEN_WORDS_MIN, GEN_WORDS_MAX
+        ));
+    }
+    let changed = conn
+        .execute(
+            "UPDATE projects SET gen_words = ?1, updated_at = ?2 WHERE id = ?3",
+            params![words, now_ms(), project_id],
+        )
+        .map_err(|e| format!("保存字数设置失败：{e}"))?;
+    if changed == 0 {
+        return Err("作品不存在".into());
+    }
+    Ok(words)
 }
 
 /// One-time / idempotent migration: add `chapters.outline` on old databases.
@@ -411,7 +473,7 @@ fn apply_dev_seed(conn: &Connection) -> Result<(), String> {
 pub fn get_overview(conn: &Connection, project_id: i64) -> Result<Overview, String> {
     let project = conn
         .query_row(
-            "SELECT id, title, author, status, style_preset FROM projects WHERE id = ?1",
+            "SELECT id, title, author, status, style_preset, gen_words FROM projects WHERE id = ?1",
             params![project_id],
             |r| {
                 Ok(Project {
@@ -420,6 +482,7 @@ pub fn get_overview(conn: &Connection, project_id: i64) -> Result<Overview, Stri
                     author: r.get(2)?,
                     status: r.get(3)?,
                     style_preset: r.get(4)?,
+                    gen_words: r.get(5)?,
                 })
             },
         )
@@ -553,6 +616,7 @@ pub fn create_project(conn: &Connection, title: &str, author: &str) -> Result<Pr
         author: author.to_string(),
         status: "连载中".into(),
         style_preset: style_default.into(),
+        gen_words: GEN_WORDS_DEFAULT,
     })
 }
 
@@ -574,11 +638,11 @@ pub fn update_project(conn: &Connection, id: i64, title: &str, author: &str) -> 
     if changed == 0 {
         return Err("作品不存在".into());
     }
-    let (status, style_preset): (String, String) = conn
+    let (status, style_preset, gen_words): (String, String, i64) = conn
         .query_row(
-            "SELECT status, style_preset FROM projects WHERE id = ?1",
+            "SELECT status, style_preset, gen_words FROM projects WHERE id = ?1",
             params![id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .unwrap_or_default();
     Ok(Project {
@@ -587,6 +651,7 @@ pub fn update_project(conn: &Connection, id: i64, title: &str, author: &str) -> 
         author: author.to_string(),
         status,
         style_preset,
+        gen_words,
     })
 }
 
@@ -608,7 +673,7 @@ pub fn set_project_style(conn: &Connection, project_id: i64, style_preset: &str)
     )
     .map_err(|e| e.to_string())?;
     conn.query_row(
-        "SELECT id, title, author, status, style_preset FROM projects WHERE id = ?1",
+        "SELECT id, title, author, status, style_preset, gen_words FROM projects WHERE id = ?1",
         params![project_id],
         |r| {
             Ok(Project {
@@ -617,6 +682,7 @@ pub fn set_project_style(conn: &Connection, project_id: i64, style_preset: &str)
                 author: r.get(2)?,
                 status: r.get(3)?,
                 style_preset: r.get(4)?,
+                gen_words: r.get(5)?,
             })
         },
     )
@@ -704,7 +770,7 @@ pub fn update_chapter_meta(
     }
     let outline = outline.trim();
     if outline.chars().count() > 4000 {
-        return Err("章纲最多 4000 字".into());
+        return Err("章节梗概最多 4000 字".into());
     }
     if !matches!(status, "todo" | "draft" | "done") {
         return Err("章节状态无效".into());
@@ -1091,7 +1157,7 @@ pub fn load_app_settings(conn: &Connection) -> Result<AppSettings, String> {
 pub fn export_book(conn: &Connection, project_id: i64, format: &str) -> Result<(String, String), String> {
     let project: Project = conn
         .query_row(
-            "SELECT id, title, author, status, style_preset FROM projects WHERE id = ?1",
+            "SELECT id, title, author, status, style_preset, gen_words FROM projects WHERE id = ?1",
             params![project_id],
             |r| {
                 Ok(Project {
@@ -1100,6 +1166,7 @@ pub fn export_book(conn: &Connection, project_id: i64, format: &str) -> Result<(
                     author: r.get(2)?,
                     status: r.get(3)?,
                     style_preset: r.get(4)?,
+                    gen_words: r.get(5)?,
                 })
             },
         )
@@ -1310,6 +1377,31 @@ mod tests {
         let too_long = "字".repeat(4001);
         assert!(set_system_prompt(&conn, 1, &too_long).is_err());
         assert!(set_system_prompt(&conn, 999_999, "x").is_err());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn gen_words_roundtrip_bounds_and_per_project() {
+        let (conn, path) = temp_db();
+        assert_eq!(get_gen_words(&conn, 1).unwrap(), GEN_WORDS_DEFAULT);
+        assert_eq!(get_overview(&conn, 1).unwrap().project.gen_words, GEN_WORDS_DEFAULT);
+
+        assert_eq!(set_gen_words(&conn, 1, 650).unwrap(), 650);
+        assert_eq!(get_gen_words(&conn, 1).unwrap(), 650);
+        assert_eq!(get_overview(&conn, 1).unwrap().project.gen_words, 650);
+
+        // per project, not global
+        let np = create_project(&conn, "另一本", "").unwrap();
+        assert_eq!(np.gen_words, GEN_WORDS_DEFAULT);
+        assert_eq!(get_gen_words(&conn, np.id).unwrap(), GEN_WORDS_DEFAULT);
+
+        // bounds 100..=1500
+        assert!(set_gen_words(&conn, 1, 99).is_err());
+        assert!(set_gen_words(&conn, 1, 1501).is_err());
+        assert_eq!(set_gen_words(&conn, 1, 100).unwrap(), 100);
+        assert_eq!(set_gen_words(&conn, 1, 1500).unwrap(), 1500);
+        assert!(set_gen_words(&conn, 999_999, 300).is_err());
+        assert_eq!(get_gen_words(&conn, 1).unwrap(), 1500);
         let _ = std::fs::remove_file(&path);
     }
 }

@@ -100,6 +100,10 @@ pub fn build(
     );
 
     let paras = split_paragraphs(&chapter.content);
+    // Per-novel target for one generated chunk (UI slider: 100–1500, step 50).
+    let gen_words = project
+        .gen_words
+        .clamp(crate::db::GEN_WORDS_MIN, crate::db::GEN_WORDS_MAX);
     let instr = instruction.unwrap_or("").trim();
     let instr_line = if instr.is_empty() {
         String::new()
@@ -110,7 +114,7 @@ pub fn build(
     let outline_block = if outline.is_empty() {
         String::new()
     } else {
-        format!("【本章细纲】\n{}\n\n", outline)
+        format!("【本章梗概】\n{}\n\n", outline)
     };
 
     let user = match action {
@@ -121,9 +125,15 @@ pub fn build(
             };
             if body.is_empty() {
                 let task = if outline.is_empty() {
-                    "接着上文续写约 200～400 字，只输出续写内容，不要重复原文。"
+                    format!(
+                        "接着上文续写约 {} 字，只输出续写内容，不要重复原文。",
+                        gen_words
+                    )
                 } else {
-                    "本章还没有正文，请按【本章细纲】写出本章开头约 300～600 字，完整展开细纲节拍，只输出正文，不要复述细纲或解释。"
+                    format!(
+                        "本章还没有正文，请依据【本章梗概】写出本章开头约 {} 字，围绕梗概里的因果与转折展开场景，只输出正文，不要复述梗概或解释。",
+                        gen_words
+                    )
                 };
                 format!(
                     "{}【当前正文】\n（本章正文为空，请依据设定直接开始写本章开头）\n\n【任务】{}{}",
@@ -131,8 +141,8 @@ pub fn build(
                 )
             } else {
                 format!(
-                    "{}【当前正文】\n{}\n\n【任务】接着上文续写约 200～400 字，只输出续写内容，不要重复原文。{}",
-                    outline_block, body, instr_line
+                    "{}【当前正文】\n{}\n\n【任务】接着上文续写约 {} 字，只输出续写内容，不要重复原文。若已写正文与【本章梗概】有出入，以已写正文为准，顺着梗概尚未写完的部分继续推进。{}",
+                    outline_block, body, gen_words, instr_line
                 )
             }
         }
@@ -164,7 +174,7 @@ pub fn build(
                 instr
             };
             format!(
-                "{}【当前章节正文】\n{}\n\n【作者的问题】\n{}\n\n请结合已给出的设定、细纲与正文回答，简洁具体，不要写入正文。",
+                "{}【当前章节正文】\n{}\n\n【作者的问题】\n{}\n\n请结合已给出的设定、章节梗概与正文回答，简洁具体，不要写入正文。",
                 outline_block,
                 paras.join("\n\n"),
                 q
@@ -218,6 +228,7 @@ mod tests {
             author: String::new(),
             status: String::new(),
             style_preset: "冷硬 · 短句".into(),
+            gen_words: crate::db::GEN_WORDS_DEFAULT,
         };
         let chapter = Chapter {
             id: 1,
@@ -278,6 +289,41 @@ mod tests {
     }
 
     #[test]
+    fn gen_words_setting_steers_continue_length_only() {
+        let (mut project, mut chapter, types, items) = sample();
+        project.gen_words = 750;
+
+        // Continuation with existing prose.
+        let cont = build(&project, &chapter, None, &types, &items, &app(), "续写", None, None, "");
+        assert!(cont.user.contains("接着上文续写约 750 字"));
+
+        // Empty chapter (no outline): still a fresh opening chunk.
+        chapter.content.clear();
+        let open_plain = build(&project, &chapter, None, &types, &items, &app(), "续写", None, None, "");
+        assert!(open_plain.user.contains("接着上文续写约 750 字"));
+
+        // Empty chapter with a synopsis: opening guided by the synopsis.
+        chapter.outline = "谢无咎回到渡口，看见灯还亮着。".into();
+        let open = build(&project, &chapter, None, &types, &items, &app(), "续写", None, None, "");
+        assert!(open.user.contains("写出本章开头约 750 字"));
+
+        // Polish / rewrite / expand / question are not length-steered.
+        chapter.content = "第一段。\n\n第二段。".into();
+        for action in ["润色", "改写", "扩写", "问一句"] {
+            let b = build(&project, &chapter, None, &types, &items, &app(), action, Some(0), None, "");
+            assert!(
+                !b.user.contains("约 750 字"),
+                "action {action} should not use gen_words"
+            );
+        }
+
+        // Out-of-range legacy values are clamped to 100..=1500.
+        project.gen_words = 9000;
+        let clamped = build(&project, &chapter, None, &types, &items, &app(), "续写", None, None, "");
+        assert!(clamped.user.contains("约 1500 字"));
+    }
+
+    #[test]
     fn custom_system_prompt_is_appended_before_writing_rules() {
         let (project, chapter, types, items) = sample();
         let built = build(
@@ -309,24 +355,25 @@ mod tests {
     #[test]
     fn chapter_outline_guides_prose_actions_only() {
         let (project, mut chapter, types, items) = sample();
-        chapter.outline = "- 谢无咎回到渡口\n- 发现灯还亮着".into();
+        chapter.outline = "谢无咎深夜回到渡口，发现渡口的灯还亮着，屋里似乎有人在等他。".into();
         chapter.content = String::new();
 
-        // Empty chapter: the outline becomes the task guide for opening prose.
+        // Empty chapter: the synopsis becomes the task guide for opening prose.
         let cont = build(&project, &chapter, None, &types, &items, &app(), "续写", None, None, "");
-        assert!(cont.user.contains("【本章细纲】"));
-        assert!(cont.user.contains("谢无咎回到渡口"));
+        assert!(cont.user.contains("【本章梗概】"));
+        assert!(cont.user.contains("谢无咎深夜回到渡口"));
         assert!(cont.user.contains("写出本章开头"));
+        assert!(cont.user.contains("约 400 字"));
 
-        // Unified question also sees the outline.
+        // Unified question also sees the synopsis.
         let ask = build(&project, &chapter, None, &types, &items, &app(), "问一句", None, None, "");
-        assert!(ask.user.contains("【本章细纲】"));
+        assert!(ask.user.contains("【本章梗概】"));
 
-        // Polish / rewrite only touch wording and must not be steered by the outline.
+        // Polish / rewrite only touch wording and must not be steered by the synopsis.
         chapter.content = "第一段。\n\n第二段。".into();
         let polish = build(&project, &chapter, None, &types, &items, &app(), "润色", Some(0), None, "");
-        assert!(!polish.user.contains("【本章细纲】"));
+        assert!(!polish.user.contains("【本章梗概】"));
         let rewrite = build(&project, &chapter, None, &types, &items, &app(), "改写", Some(0), None, "");
-        assert!(!rewrite.user.contains("【本章细纲】"));
+        assert!(!rewrite.user.contains("【本章梗概】"));
     }
 }
