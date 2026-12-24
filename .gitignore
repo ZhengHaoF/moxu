@@ -9,3 +9,5 @@ dev.local.json
 tauri-dev.log
 .run-dev.ps1
 .kotlin/
+# Android 正式签名密钥与本地口令记录（严禁提交）
+signing/

@@ -14,8 +14,10 @@ import { WriterInput } from './features/chapter/WriterInput';
 import { BottomTabbar } from './features/chapter/BottomTabbar';
 import { DialogHost } from './components/ui/DialogHost';
 import { ToastView } from './components/ui/ToastView';
+import { useBackNavigation } from './hooks/useBackNavigation';
 
 export default function App() {
+  useBackNavigation();
   const homeView = useAppStore((s) => s.homeView);
   const activeTab = useAppStore((s) => s.activeTab);
   const inProject = homeView === 'project';
