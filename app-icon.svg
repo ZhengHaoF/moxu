@@ -1,5 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <rect width="1024" height="1024" rx="220" fill="#f7f4ee"/>
-  <rect x="212" y="172" width="600" height="680" rx="80" fill="#b4432e"/>
-  <path d="M330 360h360M330 500h280M330 640h360" stroke="#f7f4ee" stroke-width="56" stroke-linecap="round"/>
+  <!-- 墨续 · 无尽续：墨黑底，一笔∞白环连续不断，中心朱砂续点 -->
+  <rect width="1024" height="1024" rx="220" fill="#232220"/>
+  <path d="M512 512 C434 362 252 356 252 512 C252 668 434 662 512 512 C590 362 772 356 772 512 C772 668 590 662 512 512" stroke="#f7f4ee" stroke-width="62" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <circle cx="512" cy="512" r="30" fill="#b4432e"/>
 </svg>
