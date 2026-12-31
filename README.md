@@ -28,7 +28,9 @@ src-tauri/
     llm.rs              # OpenAI 兼容流式客户端（reqwest + SSE 解析）
     commands.rs         # #[tauri::command] 命令层
     models.rs           # 前后端共享数据结构
+    rp.rs               # 角色扮演提示词、上下文裁剪与角色卡解析
   gen/android/          # 由 tauri android init 生成的安卓工程
+site/                   # 正式发布页（GitHub Pages）
 ```
 
 ## 数据
@@ -71,6 +73,15 @@ pnpm tauri dev    # 桌面端开发运行
 pnpm build        # 前端生产构建
 cd src-tauri && cargo test   # Rust 单元测试（db / context）
 ```
+
+## 发布页
+
+- 线上地址：https://zhenghaof.github.io/moxu/
+- 静态源文件：`site/`
+- 自动部署：`.github/workflows/pages.yml`
+- Android 下载：GitHub Releases 中的 `moxu-arm64-v8a-release-signed.apk`
+
+发布页采用浅色「创作工作台」视觉，设计变量集中在 `site/styles.css`，后续 PC 版界面适配可复用同一套颜色、字体、间距与圆角规范。
 
 Android（本机环境示例，需要 Android SDK + NDK + JDK 17）：
 
