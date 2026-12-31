@@ -64,6 +64,64 @@ CREATE TABLE IF NOT EXISTS app_settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS rp_characters (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  tagline TEXT NOT NULL DEFAULT '',
+  avatar TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  personality TEXT NOT NULL DEFAULT '',
+  scenario TEXT NOT NULL DEFAULT '',
+  first_mes TEXT NOT NULL DEFAULT '',
+  first_mes_third TEXT NOT NULL DEFAULT '',
+  alternate_greetings TEXT NOT NULL DEFAULT '[]',
+  mes_example TEXT NOT NULL DEFAULT '',
+  system_prompt TEXT NOT NULL DEFAULT '',
+  post_history_instructions TEXT NOT NULL DEFAULT '',
+  tags TEXT NOT NULL DEFAULT '[]',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS rp_personas (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  is_default INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS rp_sessions (
+  id INTEGER PRIMARY KEY,
+  character_id INTEGER NOT NULL,
+  persona_id INTEGER,
+  title TEXT NOT NULL,
+  mode TEXT NOT NULL DEFAULT 'first',
+  project_id INTEGER,
+  settings TEXT NOT NULL DEFAULT '{}',
+  memory_summary TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  last_message_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS rp_messages (
+  id INTEGER PRIMARY KEY,
+  session_id INTEGER NOT NULL,
+  seq INTEGER NOT NULL,
+  role TEXT NOT NULL,
+  speaker TEXT NOT NULL DEFAULT '',
+  content TEXT NOT NULL DEFAULT '',
+  swipes TEXT NOT NULL DEFAULT '[]',
+  active_swipe INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_rp_sessions_character ON rp_sessions(character_id);
+CREATE INDEX IF NOT EXISTS idx_rp_messages_session ON rp_messages(session_id, seq);
 "#;
 
 const DEFAULT_SETTINGS: &[(&str, &str)] = &[
@@ -95,6 +153,7 @@ pub fn open_and_init(path: &Path) -> Result<Connection, String> {
     migrate_system_prompt(&conn)?;
     migrate_gen_words(&conn)?;
     migrate_chapter_outline(&conn)?;
+    ensure_default_persona(&conn)?;
     apply_dev_seed(&conn)?;
     // Reasoning models can spend the whole budget on thinking; bump the old
     // 2048 default so they still have room to output prose.
@@ -1204,6 +1263,652 @@ pub fn export_book(conn: &Connection, project_id: i64, format: &str) -> Result<(
     Ok((out, project.title))
 }
 
+/* ---------------- role-play ---------------- */
+
+const RP_CHAR_COLS: &str = "id, name, tagline, avatar, description, personality, scenario, first_mes, first_mes_third, alternate_greetings, mes_example, system_prompt, post_history_instructions, tags, created_at, updated_at";
+const RP_MESSAGE_COLS: &str = "id, session_id, seq, role, speaker, content, swipes, active_swipe, created_at, updated_at";
+const RP_SESSION_SELECT: &str = "SELECT s.id, s.character_id, s.persona_id, s.title, s.mode, s.project_id, s.settings, (SELECT COUNT(*) FROM rp_messages m WHERE m.session_id = s.id), s.created_at, s.updated_at, s.last_message_at FROM rp_sessions s";
+
+fn parse_json_list(raw: &str) -> Vec<String> {
+    serde_json::from_str::<Vec<String>>(raw).unwrap_or_default()
+}
+
+fn json_list(items: &[String]) -> String {
+    serde_json::to_string(items).unwrap_or_else(|_| "[]".into())
+}
+
+fn rp_char_from_row(r: &rusqlite::Row) -> rusqlite::Result<RpCharacter> {
+    let alt: String = r.get(9)?;
+    let tags: String = r.get(13)?;
+    Ok(RpCharacter {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        tagline: r.get(2)?,
+        avatar: r.get(3)?,
+        description: r.get(4)?,
+        personality: r.get(5)?,
+        scenario: r.get(6)?,
+        first_mes: r.get(7)?,
+        first_mes_third: r.get(8)?,
+        alternate_greetings: parse_json_list(&alt),
+        mes_example: r.get(10)?,
+        system_prompt: r.get(11)?,
+        post_history_instructions: r.get(12)?,
+        tags: parse_json_list(&tags),
+        created_at: r.get(14)?,
+        updated_at: r.get(15)?,
+    })
+}
+
+fn clean_rp_character_input(input: &RpCharacterInput) -> Result<RpCharacterInput, String> {
+    let c = RpCharacterInput {
+        name: input.name.trim().to_string(),
+        tagline: input.tagline.trim().to_string(),
+        avatar: input.avatar.trim().to_string(),
+        description: input.description.trim().to_string(),
+        personality: input.personality.trim().to_string(),
+        scenario: input.scenario.trim().to_string(),
+        first_mes: input.first_mes.trim().to_string(),
+        first_mes_third: input.first_mes_third.trim().to_string(),
+        alternate_greetings: input
+            .alternate_greetings
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect(),
+        mes_example: input.mes_example.trim().to_string(),
+        system_prompt: input.system_prompt.trim().to_string(),
+        post_history_instructions: input.post_history_instructions.trim().to_string(),
+        tags: input
+            .tags
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect(),
+    };
+    if c.name.is_empty() {
+        return Err("请填写角色名".into());
+    }
+    if c.name.chars().count() > 40 {
+        return Err("角色名最多 40 字".into());
+    }
+    if c.tagline.chars().count() > 120 {
+        return Err("一句话简介最多 120 字".into());
+    }
+    let limit = 20000usize;
+    let fields = [
+        ("设定描述", c.description.chars().count()),
+        ("性格", c.personality.chars().count()),
+        ("场景", c.scenario.chars().count()),
+        ("第一人称开场白", c.first_mes.chars().count()),
+        ("第三人称开场白", c.first_mes_third.chars().count()),
+        ("示例对话", c.mes_example.chars().count()),
+        ("角色卡补充设定", c.system_prompt.chars().count()),
+        ("补充要求", c.post_history_instructions.chars().count()),
+    ];
+    for (label, len) in fields {
+        if len > limit {
+            return Err(format!("{}最多 {} 字", label, limit));
+        }
+    }
+    if c.alternate_greetings.iter().any(|g| g.chars().count() > limit) {
+        return Err(format!("备选开场白每项最多 {} 字", limit));
+    }
+    if c.tags.len() > 20 {
+        return Err("标签最多 20 个".into());
+    }
+    Ok(c)
+}
+
+pub fn list_rp_characters(conn: &Connection) -> Result<Vec<RpCharacter>, String> {
+    let sql = format!("SELECT {} FROM rp_characters ORDER BY updated_at DESC, id DESC", RP_CHAR_COLS);
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], rp_char_from_row)
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+pub fn get_rp_character(conn: &Connection, id: i64) -> Result<RpCharacter, String> {
+    let sql = format!("SELECT {} FROM rp_characters WHERE id = ?1", RP_CHAR_COLS);
+    conn.query_row(&sql, params![id], rp_char_from_row)
+        .map_err(|_| "角色不存在".to_string())
+}
+
+pub fn create_rp_character(conn: &Connection, input: &RpCharacterInput) -> Result<RpCharacter, String> {
+    let c = clean_rp_character_input(input)?;
+    let now = now_ms();
+    conn.execute(
+        "INSERT INTO rp_characters (name, tagline, avatar, description, personality, scenario,
+            first_mes, first_mes_third, alternate_greetings, mes_example, system_prompt,
+            post_history_instructions, tags, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14)",
+        params![
+            c.name,
+            c.tagline,
+            c.avatar,
+            c.description,
+            c.personality,
+            c.scenario,
+            c.first_mes,
+            c.first_mes_third,
+            json_list(&c.alternate_greetings),
+            c.mes_example,
+            c.system_prompt,
+            c.post_history_instructions,
+            json_list(&c.tags),
+            now
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    let id = conn.last_insert_rowid();
+    get_rp_character(conn, id)
+}
+
+pub fn update_rp_character(
+    conn: &Connection,
+    id: i64,
+    input: &RpCharacterInput,
+) -> Result<RpCharacter, String> {
+    let c = clean_rp_character_input(input)?;
+    let changed = conn
+        .execute(
+            "UPDATE rp_characters SET name = ?1, tagline = ?2, avatar = ?3, description = ?4,
+                personality = ?5, scenario = ?6, first_mes = ?7, first_mes_third = ?8,
+                alternate_greetings = ?9, mes_example = ?10, system_prompt = ?11,
+                post_history_instructions = ?12, tags = ?13, updated_at = ?14
+             WHERE id = ?15",
+            params![
+                c.name,
+                c.tagline,
+                c.avatar,
+                c.description,
+                c.personality,
+                c.scenario,
+                c.first_mes,
+                c.first_mes_third,
+                json_list(&c.alternate_greetings),
+                c.mes_example,
+                c.system_prompt,
+                c.post_history_instructions,
+                json_list(&c.tags),
+                now_ms(),
+                id
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+    if changed == 0 {
+        return Err("角色不存在".into());
+    }
+    get_rp_character(conn, id)
+}
+
+pub fn delete_rp_character(conn: &Connection, id: i64) -> Result<(), String> {
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    tx.execute(
+        "DELETE FROM rp_messages WHERE session_id IN (SELECT id FROM rp_sessions WHERE character_id = ?1)",
+        params![id],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM rp_sessions WHERE character_id = ?1", params![id])
+        .map_err(|e| e.to_string())?;
+    let changed = tx
+        .execute("DELETE FROM rp_characters WHERE id = ?1", params![id])
+        .map_err(|e| e.to_string())?;
+    if changed == 0 {
+        return Err("角色不存在".into());
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn ensure_default_persona(conn: &Connection) -> Result<(), String> {
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM rp_personas WHERE is_default = 1",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if count == 0 {
+        let now = now_ms();
+        conn.execute(
+            "INSERT INTO rp_personas (name, description, is_default, created_at, updated_at)
+             VALUES (?1, '', 1, ?2, ?2)",
+            params!["旅人", now],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn rp_persona_from_row(r: &rusqlite::Row) -> rusqlite::Result<RpPersona> {
+    Ok(RpPersona {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        description: r.get(2)?,
+        is_default: r.get::<_, i64>(3)? != 0,
+        created_at: r.get(4)?,
+        updated_at: r.get(5)?,
+    })
+}
+
+pub fn get_rp_persona(conn: &Connection) -> Result<RpPersona, String> {
+    ensure_default_persona(conn)?;
+    conn.query_row(
+        "SELECT id, name, description, is_default, created_at, updated_at
+         FROM rp_personas WHERE is_default = 1 ORDER BY id LIMIT 1",
+        [],
+        rp_persona_from_row,
+    )
+    .map_err(|e| e.to_string())
+}
+
+pub fn update_rp_persona(
+    conn: &Connection,
+    name: &str,
+    description: &str,
+) -> Result<RpPersona, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("请填写你的名字".into());
+    }
+    if name.chars().count() > 40 {
+        return Err("名字最多 40 字".into());
+    }
+    let description = description.trim();
+    if description.chars().count() > 4000 {
+        return Err("人设最多 4000 字".into());
+    }
+    ensure_default_persona(conn)?;
+    conn.execute(
+        "UPDATE rp_personas SET name = ?1, description = ?2, updated_at = ?3 WHERE is_default = 1",
+        params![name, description, now_ms()],
+    )
+    .map_err(|e| e.to_string())?;
+    get_rp_persona(conn)
+}
+
+fn rp_session_from_row(r: &rusqlite::Row) -> rusqlite::Result<RpSession> {
+    let settings_raw: String = r.get(6)?;
+    let settings: RpSessionSettings =
+        serde_json::from_str(&settings_raw).unwrap_or_default();
+    Ok(RpSession {
+        id: r.get(0)?,
+        character_id: r.get(1)?,
+        persona_id: r.get(2)?,
+        title: r.get(3)?,
+        mode: r.get(4)?,
+        project_id: r.get(5)?,
+        settings,
+        message_count: r.get(7)?,
+        created_at: r.get(8)?,
+        updated_at: r.get(9)?,
+        last_message_at: r.get(10)?,
+    })
+}
+
+fn validate_rp_settings(settings: &RpSessionSettings) -> Result<(), String> {
+    if !settings.temperature.is_finite() || !(0.0..=2.0).contains(&settings.temperature) {
+        return Err("温度需在 0～2 之间".into());
+    }
+    if !(64..=32768).contains(&settings.max_tokens) {
+        return Err("最大输出需在 64～32768 之间".into());
+    }
+    if !(500..=60000).contains(&settings.context_chars) {
+        return Err("带入上下文需在 500～60000 字之间".into());
+    }
+    Ok(())
+}
+
+fn default_rp_settings(conn: &Connection, mode: &str) -> RpSessionSettings {
+    let max_tokens = raw_setting(conn, "llm_max_tokens")
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(2048)
+        .clamp(64, 32768);
+    RpSessionSettings {
+        temperature: if mode == "third" { 0.8 } else { 0.85 },
+        max_tokens,
+        context_chars: 8000,
+    }
+}
+
+pub fn get_rp_session(conn: &Connection, id: i64) -> Result<RpSession, String> {
+    let sql = format!("{} WHERE s.id = ?1", RP_SESSION_SELECT);
+    conn.query_row(&sql, params![id], rp_session_from_row)
+        .map_err(|_| "会话不存在".to_string())
+}
+
+pub fn list_rp_sessions(
+    conn: &Connection,
+    character_id: Option<i64>,
+) -> Result<Vec<RpSession>, String> {
+    let sql = format!(
+        "{} WHERE (?1 IS NULL OR s.character_id = ?1) ORDER BY s.last_message_at DESC, s.id DESC",
+        RP_SESSION_SELECT
+    );
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![character_id], rp_session_from_row)
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+pub fn create_rp_session(
+    conn: &Connection,
+    character_id: i64,
+    mode: &str,
+    settings: Option<RpSessionSettings>,
+    project_id: Option<i64>,
+) -> Result<RpSession, String> {
+    if mode != "first" && mode != "third" {
+        return Err("视角无效".into());
+    }
+    let character = get_rp_character(conn, character_id)?;
+    let persona = get_rp_persona(conn)?;
+    let settings = match settings {
+        Some(s) => {
+            validate_rp_settings(&s)?;
+            s
+        }
+        None => default_rp_settings(conn, mode),
+    };
+    let now = now_ms();
+    let title = format!("与{}的对话", character.name);
+    let settings_json = serde_json::to_string(&settings).map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO rp_sessions (character_id, persona_id, title, mode, project_id, settings,
+            created_at, updated_at, last_message_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?7)",
+        params![
+            character_id,
+            Some(persona.id),
+            title,
+            mode,
+            project_id,
+            settings_json,
+            now
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    let session_id = conn.last_insert_rowid();
+
+    let greeting = if mode == "third" {
+        character.first_mes_third.trim()
+    } else {
+        character.first_mes.trim()
+    };
+    if !greeting.is_empty() {
+        let rendered = crate::rp::apply_macros(greeting, &character.name, &persona.name, mode);
+        if !rendered.trim().is_empty() {
+            let swipes = json_list(&[rendered.clone()]);
+            conn.execute(
+                "INSERT INTO rp_messages (session_id, seq, role, speaker, content, swipes,
+                    active_swipe, created_at, updated_at)
+                 VALUES (?1, 1, 'assistant', ?2, ?3, ?4, 0, ?5, ?5)",
+                params![session_id, character.name, rendered, swipes, now],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    get_rp_session(conn, session_id)
+}
+
+pub fn rename_rp_session(conn: &Connection, id: i64, title: &str) -> Result<RpSession, String> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err("请填写会话名".into());
+    }
+    if title.chars().count() > 40 {
+        return Err("会话名最多 40 字".into());
+    }
+    let changed = conn
+        .execute(
+            "UPDATE rp_sessions SET title = ?1, updated_at = ?2 WHERE id = ?3",
+            params![title, now_ms(), id],
+        )
+        .map_err(|e| e.to_string())?;
+    if changed == 0 {
+        return Err("会话不存在".into());
+    }
+    get_rp_session(conn, id)
+}
+
+pub fn set_rp_session_settings(
+    conn: &Connection,
+    id: i64,
+    settings: &RpSessionSettings,
+) -> Result<RpSession, String> {
+    validate_rp_settings(settings)?;
+    let json = serde_json::to_string(settings).map_err(|e| e.to_string())?;
+    let changed = conn
+        .execute(
+            "UPDATE rp_sessions SET settings = ?1, updated_at = ?2 WHERE id = ?3",
+            params![json, now_ms(), id],
+        )
+        .map_err(|e| e.to_string())?;
+    if changed == 0 {
+        return Err("会话不存在".into());
+    }
+    get_rp_session(conn, id)
+}
+
+pub fn delete_rp_session(conn: &Connection, id: i64) -> Result<(), String> {
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM rp_messages WHERE session_id = ?1", params![id])
+        .map_err(|e| e.to_string())?;
+    let changed = tx
+        .execute("DELETE FROM rp_sessions WHERE id = ?1", params![id])
+        .map_err(|e| e.to_string())?;
+    if changed == 0 {
+        return Err("会话不存在".into());
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn rp_message_from_row(r: &rusqlite::Row) -> rusqlite::Result<RpMessage> {
+    let swipes_raw: String = r.get(6)?;
+    Ok(RpMessage {
+        id: r.get(0)?,
+        session_id: r.get(1)?,
+        seq: r.get(2)?,
+        role: r.get(3)?,
+        speaker: r.get(4)?,
+        content: r.get(5)?,
+        swipes: parse_json_list(&swipes_raw),
+        active_swipe: r.get(7)?,
+        created_at: r.get(8)?,
+        updated_at: r.get(9)?,
+    })
+}
+
+pub fn get_rp_message(conn: &Connection, id: i64) -> Result<RpMessage, String> {
+    let sql = format!("SELECT {} FROM rp_messages WHERE id = ?1", RP_MESSAGE_COLS);
+    conn.query_row(&sql, params![id], rp_message_from_row)
+        .map_err(|_| "消息不存在".to_string())
+}
+
+pub fn list_rp_messages(
+    conn: &Connection,
+    session_id: i64,
+    limit: Option<i64>,
+) -> Result<Vec<RpMessage>, String> {
+    get_rp_session(conn, session_id)?;
+    let limit = limit.unwrap_or(300).clamp(1, 1000);
+    let sql = format!(
+        "SELECT {cols} FROM (SELECT {cols} FROM rp_messages WHERE session_id = ?1
+            ORDER BY seq DESC, id DESC LIMIT ?2) ORDER BY seq ASC, id ASC",
+        cols = RP_MESSAGE_COLS
+    );
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![session_id, limit], rp_message_from_row)
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+fn next_rp_seq(conn: &Connection, session_id: i64) -> Result<i64, String> {
+    conn.query_row(
+        "SELECT COALESCE(MAX(seq), 0) + 1 FROM rp_messages WHERE session_id = ?1",
+        params![session_id],
+        |r| r.get(0),
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn touch_rp_session(conn: &Connection, session_id: i64) -> Result<(), String> {
+    let now = now_ms();
+    conn.execute(
+        "UPDATE rp_sessions SET updated_at = ?1, last_message_at = ?1 WHERE id = ?2",
+        params![now, session_id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn clean_rp_message_content(content: &str) -> Result<String, String> {
+    let content = content.trim().to_string();
+    if content.is_empty() {
+        return Err("消息内容不能为空".into());
+    }
+    if content.chars().count() > 50000 {
+        return Err("单条消息最多 50000 字".into());
+    }
+    Ok(content)
+}
+
+pub fn add_rp_user_message(
+    conn: &Connection,
+    session_id: i64,
+    content: &str,
+    speaker: &str,
+) -> Result<RpMessage, String> {
+    get_rp_session(conn, session_id)?;
+    let content = clean_rp_message_content(content)?;
+    let now = now_ms();
+    let seq = next_rp_seq(conn, session_id)?;
+    let swipes = json_list(&[content.clone()]);
+    conn.execute(
+        "INSERT INTO rp_messages (session_id, seq, role, speaker, content, swipes,
+            active_swipe, created_at, updated_at)
+         VALUES (?1, ?2, 'user', ?3, ?4, ?5, 0, ?6, ?6)",
+        params![session_id, seq, speaker.trim(), content, swipes, now],
+    )
+    .map_err(|e| e.to_string())?;
+    let id = conn.last_insert_rowid();
+    touch_rp_session(conn, session_id)?;
+    get_rp_message(conn, id)
+}
+
+pub fn add_rp_assistant_message(
+    conn: &Connection,
+    session_id: i64,
+    speaker: &str,
+    content: &str,
+) -> Result<RpMessage, String> {
+    get_rp_session(conn, session_id)?;
+    let content = clean_rp_message_content(content)?;
+    let now = now_ms();
+    let seq = next_rp_seq(conn, session_id)?;
+    let swipes = json_list(&[content.clone()]);
+    conn.execute(
+        "INSERT INTO rp_messages (session_id, seq, role, speaker, content, swipes,
+            active_swipe, created_at, updated_at)
+         VALUES (?1, ?2, 'assistant', ?3, ?4, ?5, 0, ?6, ?6)",
+        params![session_id, seq, speaker.trim(), content, swipes, now],
+    )
+    .map_err(|e| e.to_string())?;
+    let id = conn.last_insert_rowid();
+    touch_rp_session(conn, session_id)?;
+    get_rp_message(conn, id)
+}
+
+/// Add a new variant to an assistant message and make it the active one.
+pub fn append_rp_swipe(conn: &Connection, message_id: i64, content: &str) -> Result<RpMessage, String> {
+    let msg = get_rp_message(conn, message_id)?;
+    if msg.role != "assistant" {
+        return Err("只有角色回复可以重新生成".into());
+    }
+    let content = clean_rp_message_content(content)?;
+    let mut swipes = if msg.swipes.is_empty() {
+        vec![msg.content.clone()]
+    } else {
+        msg.swipes.clone()
+    };
+    swipes.push(content.clone());
+    let active = (swipes.len() - 1) as i64;
+    conn.execute(
+        "UPDATE rp_messages SET content = ?1, swipes = ?2, active_swipe = ?3, updated_at = ?4
+         WHERE id = ?5",
+        params![content, json_list(&swipes), active, now_ms(), message_id],
+    )
+    .map_err(|e| e.to_string())?;
+    touch_rp_session(conn, msg.session_id)?;
+    get_rp_message(conn, message_id)
+}
+
+pub fn update_rp_message(
+    conn: &Connection,
+    id: i64,
+    content: &str,
+) -> Result<RpMessage, String> {
+    let msg = get_rp_message(conn, id)?;
+    let content = clean_rp_message_content(content)?;
+    let mut swipes = if msg.swipes.is_empty() {
+        vec![msg.content.clone()]
+    } else {
+        msg.swipes.clone()
+    };
+    let active = msg.active_swipe.max(0) as usize;
+    if active < swipes.len() {
+        swipes[active] = content.clone();
+    } else {
+        swipes.push(content.clone());
+    }
+    let active_idx = if active < swipes.len() {
+        active
+    } else {
+        swipes.len() - 1
+    } as i64;
+    conn.execute(
+        "UPDATE rp_messages SET content = ?1, swipes = ?2, active_swipe = ?3, updated_at = ?4
+         WHERE id = ?5",
+        params![content, json_list(&swipes), active_idx, now_ms(), id],
+    )
+    .map_err(|e| e.to_string())?;
+    touch_rp_session(conn, msg.session_id)?;
+    get_rp_message(conn, id)
+}
+
+pub fn delete_rp_message(conn: &Connection, id: i64) -> Result<(), String> {
+    let msg = get_rp_message(conn, id)?;
+    conn.execute("DELETE FROM rp_messages WHERE id = ?1", params![id])
+        .map_err(|e| e.to_string())?;
+    touch_rp_session(conn, msg.session_id)?;
+    Ok(())
+}
+
+pub fn set_rp_swipe(conn: &Connection, id: i64, index: i64) -> Result<RpMessage, String> {
+    let msg = get_rp_message(conn, id)?;
+    let swipes = if msg.swipes.is_empty() {
+        vec![msg.content.clone()]
+    } else {
+        msg.swipes.clone()
+    };
+    if index < 0 || index as usize >= swipes.len() {
+        return Err("版本不存在".into());
+    }
+    let content = swipes[index as usize].clone();
+    conn.execute(
+        "UPDATE rp_messages SET content = ?1, swipes = ?2, active_swipe = ?3, updated_at = ?4
+         WHERE id = ?5",
+        params![content, json_list(&swipes), index, now_ms(), id],
+    )
+    .map_err(|e| e.to_string())?;
+    get_rp_message(conn, id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1402,6 +2107,128 @@ mod tests {
         assert_eq!(set_gen_words(&conn, 1, 1500).unwrap(), 1500);
         assert!(set_gen_words(&conn, 999_999, 300).is_err());
         assert_eq!(get_gen_words(&conn, 1).unwrap(), 1500);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    fn sample_char(name: &str) -> RpCharacterInput {
+        RpCharacterInput {
+            name: name.into(),
+            tagline: "落魄剑客".into(),
+            description: "寡言，左手有旧伤。".into(),
+            first_mes: "{{char}}看了{{user}}一眼。".into(),
+            first_mes_third: "{{char}}抬眼看了看河面。".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn rp_character_validation_and_crud() {
+        let (conn, path) = temp_db();
+        let persona = get_rp_persona(&conn).unwrap();
+        assert_eq!(persona.name, "旅人");
+
+        assert!(create_rp_character(&conn, &sample_char("  ")).is_err());
+        let created = create_rp_character(&conn, &sample_char("谢无咎")).unwrap();
+        assert_eq!(created.name, "谢无咎");
+        assert_eq!(created.description, "寡言，左手有旧伤。");
+        assert_eq!(list_rp_characters(&conn).unwrap().len(), 1);
+
+        let mut edited = sample_char("谢无咎");
+        edited.tagline = "归乡的剑客".into();
+        edited.tags = vec!["武侠".into(), "".into()];
+        let updated = update_rp_character(&conn, created.id, &edited).unwrap();
+        assert_eq!(updated.tagline, "归乡的剑客");
+        assert_eq!(updated.tags, vec!["武侠".to_string()]);
+
+        let p = update_rp_persona(&conn, "沈青", "过路的旅人").unwrap();
+        assert_eq!(p.name, "沈青");
+        assert!(update_rp_persona(&conn, "  ", "").is_err());
+
+        delete_rp_character(&conn, created.id).unwrap();
+        assert!(list_rp_characters(&conn).unwrap().is_empty());
+        assert!(get_rp_character(&conn, created.id).is_err());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn rp_sessions_greetings_and_swipes() {
+        let (conn, path) = temp_db();
+        update_rp_persona(&conn, "沈青", "").unwrap();
+        let ch = create_rp_character(&conn, &sample_char("谢无咎")).unwrap();
+
+        // first-person session receives a macro-rendered greeting
+        let first = create_rp_session(&conn, ch.id, "first", None, None).unwrap();
+        assert_eq!(first.mode, "first");
+        assert_eq!(first.message_count, 1);
+        let msgs = list_rp_messages(&conn, first.id, None).unwrap();
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].role, "assistant");
+        assert_eq!(msgs[0].content, "谢无咎看了你一眼。");
+        assert_eq!(msgs[0].speaker, "谢无咎");
+
+        // third-person session uses its own greeting and persona name for {{user}}
+        let third = create_rp_session(&conn, ch.id, "third", None, None).unwrap();
+        let third_msgs = list_rp_messages(&conn, third.id, None).unwrap();
+        assert_eq!(third_msgs[0].content, "谢无咎抬眼看了看河面。");
+
+        // character without a third-person greeting starts blank
+        let mut plain = sample_char("路人");
+        plain.first_mes = "".into();
+        plain.first_mes_third = "".into();
+        let ch2 = create_rp_character(&conn, &plain).unwrap();
+        let blank = create_rp_session(&conn, ch2.id, "third", None, None).unwrap();
+        assert_eq!(blank.message_count, 0);
+        assert!(list_rp_messages(&conn, blank.id, None).unwrap().is_empty());
+
+        // invalid mode / character
+        assert!(create_rp_session(&conn, ch.id, "second", None, None).is_err());
+        assert!(create_rp_session(&conn, 999_999, "first", None, None).is_err());
+
+        // user + assistant messages
+        let um = add_rp_user_message(&conn, first.id, "我把斗笠压低：「还通船吗？」", "沈青").unwrap();
+        assert_eq!(um.role, "user");
+        assert_eq!(um.seq, 2);
+        assert_eq!(um.swipes, vec!["我把斗笠压低：「还通船吗？」".to_string()]);
+        let am = add_rp_assistant_message(&conn, first.id, "谢无咎", "再往前，就没有渡口了。").unwrap();
+        assert_eq!(am.seq, 3);
+
+        // regenerate → swipe appended and active
+        let sw = append_rp_swipe(&conn, am.id, "他没有回头。").unwrap();
+        assert_eq!(sw.swipes.len(), 2);
+        assert_eq!(sw.active_swipe, 1);
+        assert_eq!(sw.content, "他没有回头。");
+        assert_eq!(set_rp_swipe(&conn, am.id, 0).unwrap().content, "再往前，就没有渡口了。");
+        assert!(set_rp_swipe(&conn, am.id, 5).is_err());
+
+        // editing changes only the active variant
+        let ed = update_rp_message(&conn, am.id, "他回头看了你一眼。").unwrap();
+        assert_eq!(ed.swipes[0], "他回头看了你一眼。");
+        assert_eq!(ed.swipes[1], "他没有回头。");
+        assert_eq!(ed.content, "他回头看了你一眼。");
+
+        // rename + settings validation
+        assert_eq!(rename_rp_session(&conn, first.id, "渡口试谈").unwrap().title, "渡口试谈");
+        assert!(rename_rp_session(&conn, first.id, "  ").is_err());
+        let mut bad = RpSessionSettings::default();
+        bad.temperature = 3.0;
+        assert!(set_rp_session_settings(&conn, first.id, &bad).is_err());
+        let mut good = RpSessionSettings::default();
+        good.temperature = 0.5;
+        assert_eq!(set_rp_session_settings(&conn, first.id, &good).unwrap().settings.temperature, 0.5);
+
+        // delete message / session / character cleanup
+        delete_rp_message(&conn, um.id).unwrap();
+        assert_eq!(list_rp_messages(&conn, first.id, None).unwrap().len(), 2);
+        assert_eq!(list_rp_sessions(&conn, Some(ch.id)).unwrap().len(), 2);
+        delete_rp_session(&conn, third.id).unwrap();
+        assert_eq!(list_rp_sessions(&conn, Some(ch.id)).unwrap().len(), 1);
+        assert_eq!(list_rp_sessions(&conn, None).unwrap().len(), 2);
+        delete_rp_character(&conn, ch.id).unwrap();
+        assert_eq!(list_rp_sessions(&conn, None).unwrap().len(), 1);
+        assert!(get_rp_session(&conn, first.id).is_err());
+        assert!(list_rp_messages(&conn, first.id, None).is_err());
+        delete_rp_character(&conn, ch2.id).unwrap();
+        assert!(list_rp_sessions(&conn, None).unwrap().is_empty());
         let _ = std::fs::remove_file(&path);
     }
 }

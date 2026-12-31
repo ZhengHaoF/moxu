@@ -22,4 +22,29 @@
     -webkit-appearance: none;
   }
   .glass-tabs button { cursor: pointer; }
+
+  /* GlassSelect: the trigger lives in the header; the list renders in a popup
+     portal, so reset its buttons/input separately from the tabs subtree. */
+  .rp-new-select,
+  .rp-new-select *,
+  .rp-new-select *::before,
+  .rp-new-select *::after,
+  [data-glass-popup],
+  [data-glass-popup] *,
+  [data-glass-popup] *::before,
+  [data-glass-popup] *::after { box-sizing: border-box; border: 0 solid; }
+  .rp-new-select button,
+  [data-glass-popup] button,
+  [data-glass-popup] input {
+    margin: 0;
+    font: inherit;
+    color: inherit;
+    background-color: transparent;
+    appearance: none;
+    -webkit-appearance: none;
+  }
+  .rp-new-select button,
+  [data-glass-popup] button { cursor: pointer; padding: 0; }
+  .rp-new-select button:disabled,
+  [data-glass-popup] button:disabled { cursor: not-allowed; }
 }

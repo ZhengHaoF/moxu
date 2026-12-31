@@ -4,6 +4,9 @@ import { openDialog } from '../../store/uiStore';
 import { COVERS } from '../../utils';
 import { PlusIcon } from '../../components/ui/Icons';
 import { SettingsPanel } from '../settings/SettingsPanel';
+import { RolePage } from '../rp/RolePage';
+import { useRpStore } from '../../store/rpStore';
+import { GlassSelect } from '../../components/liquid-glass/glass-select.tsx';
 
 function BookCard({ project }) {
   const p = project;
@@ -60,15 +63,36 @@ function NovelList() {
 export function HomePage() {
   const homeTab = useAppStore((s) => s.homeTab);
   const inSettings = homeTab === 'settings';
+  const inRole = homeTab === 'rp';
+  const openRoleEditor = useRpStore((s) => s.openEditor);
+  const openAiGenerate = useRpStore((s) => s.openAiGenerate);
 
   return (
     <>
       <div className="home-top">
         <div className="titles">
-          <div className="book">{inSettings ? '墨续 · 模型与导出' : '墨续 · 小说写作'}</div>
-          <div className="chapter-name">{inSettings ? '设置' : '我的小说'}</div>
+          <div className="book">
+            {inSettings ? '墨续 · 模型与导出' : inRole ? '墨续 · 角色扮演' : '墨续 · 小说写作'}
+          </div>
+          <div className="chapter-name">{inSettings ? '设置' : inRole ? '角色' : '我的小说'}</div>
         </div>
-        {!inSettings && (
+        {inRole && (
+          <GlassSelect
+            className="rp-new-select"
+            label="新建角色"
+            placeholder="＋ 新建角色"
+            value={null}
+            onValueChange={(v) => {
+              if (v === 'custom') openRoleEditor(null);
+              else if (v === 'ai') openAiGenerate();
+            }}
+            options={[
+              { value: 'custom', label: '自定义角色' },
+              { value: 'ai', label: 'AI 生成角色' },
+            ]}
+          />
+        )}
+        {!inSettings && !inRole && (
           <GlassButton
             icon={<PlusIcon size={16} />}
             iconPosition="start"
@@ -78,12 +102,14 @@ export function HomePage() {
           </GlassButton>
         )}
       </div>
-      {!inSettings ? (
-        <NovelList />
-      ) : (
+      {inSettings ? (
         <div id="homeSettings">
           <SettingsPanel />
         </div>
+      ) : inRole ? (
+        <RolePage />
+      ) : (
+        <NovelList />
       )}
     </>
   );

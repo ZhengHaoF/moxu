@@ -3,6 +3,16 @@ import { NovelFormDialog, BookMenuDialog, NovelDeleteDialog } from '../dialogs/N
 import { NewChapterDialog, AskDialog, OutlineEditorDialog } from '../dialogs/ChapterDialogs';
 import { SettingFormDialog, TypeNewDialog, TypeDeleteDialog } from '../dialogs/LibraryDialogs';
 import { ModelConfigDialog } from '../dialogs/SettingsDialogs';
+import {
+  RpModeDialog,
+  RpCharacterMenuDialog,
+  RpDeleteCharacterDialog,
+  RpSessionsDialog,
+  RpChatMenuDialog,
+  RpSessionSettingsDialog,
+  RpRenameDialog,
+  RpDeleteSessionDialog,
+} from '../dialogs/RpDialogs';
 
 function renderContent(dialog) {
   if (!dialog) return null;
@@ -30,6 +40,22 @@ function renderContent(dialog) {
       return <SettingFormDialog item={props.item} />;
     case 'model-config':
       return <ModelConfigDialog />;
+    case 'rp-mode':
+      return <RpModeDialog character={props.character} />;
+    case 'rp-char-menu':
+      return <RpCharacterMenuDialog character={props.character} />;
+    case 'rp-char-delete':
+      return <RpDeleteCharacterDialog character={props.character} />;
+    case 'rp-sessions':
+      return <RpSessionsDialog character={props.character} />;
+    case 'rp-chat-menu':
+      return <RpChatMenuDialog character={props.character} session={props.session} />;
+    case 'rp-session-settings':
+      return <RpSessionSettingsDialog session={props.session} />;
+    case 'rp-rename':
+      return <RpRenameDialog session={props.session} />;
+    case 'rp-delete-session':
+      return <RpDeleteSessionDialog session={props.session} />;
     default:
       return null;
   }

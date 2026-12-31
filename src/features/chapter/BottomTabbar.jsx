@@ -9,16 +9,37 @@ function strokeIcon(children) {
   );
 }
 
+const HOME_ICON = strokeIcon(
+  <>
+    <path d="M3.5 10.8 12 4l8.5 6.8" />
+    <path d="M6 9.6V19a1.5 1.5 0 0 0 1.5 1.5h9A1.5 1.5 0 0 0 18 19V9.6" />
+    <path d="M10.2 20.5v-5h3.6v5" />
+  </>
+);
+
 const HOME_OPTION = {
   value: 'home',
   label: '主页',
-  icon: strokeIcon(
-    <>
-      <path d="M3.5 10.8 12 4l8.5 6.8" />
-      <path d="M6 9.6V19a1.5 1.5 0 0 0 1.5 1.5h9A1.5 1.5 0 0 0 18 19V9.6" />
-      <path d="M10.2 20.5v-5h3.6v5" />
-    </>
-  ),
+  icon: HOME_ICON,
+};
+
+const ROLE_ICON = strokeIcon(
+  <>
+    <circle cx="12" cy="8.2" r="3.4" />
+    <path d="M5 20c.7-3.5 3.6-5.4 7-5.4s6.3 1.9 7 5.4" />
+  </>
+);
+
+const NOVEL_OPTION = {
+  value: 'home',
+  label: '小说',
+  icon: HOME_ICON,
+};
+
+const ROLE_OPTION = {
+  value: 'home-role',
+  label: '角色扮演',
+  icon: ROLE_ICON,
 };
 
 const SETTINGS_ICON = (
@@ -27,6 +48,12 @@ const SETTINGS_ICON = (
     <path d="M8 2v4M16 2v4M3 10h18" />
   </svg>
 );
+
+const HOME_SETTINGS_OPTION = {
+  value: 'home-settings',
+  label: '设置',
+  icon: SETTINGS_ICON,
+};
 
 const PROJECT_OPTIONS = [
   HOME_OPTION,
@@ -77,15 +104,15 @@ export function BottomTabbar() {
       <div className="tabbar">
         <GlassTabs
           aria-label="主页导航"
-          value={homeTab === 'settings' ? 'home-settings' : 'home'}
+          value={
+            homeTab === 'settings' ? 'home-settings' : homeTab === 'rp' ? 'home-role' : 'home'
+          }
           onValueChange={(v) => {
             if (v === 'home') setHomeTab('novels');
+            else if (v === 'home-role') setHomeTab('rp');
             else if (v === 'home-settings') setHomeTab('settings');
           }}
-          options={[
-            HOME_OPTION,
-            { value: 'home-settings', label: '设置', icon: SETTINGS_ICON },
-          ]}
+          options={[NOVEL_OPTION, ROLE_OPTION, HOME_SETTINGS_OPTION]}
           size="md"
           highlightClassName="bg-white"
           className="glass-tabs bottom-tabs"

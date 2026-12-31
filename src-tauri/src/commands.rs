@@ -555,3 +555,369 @@ pub fn cancel_stream(state: State<'_, AppState>, request_id: String) {
         }
     }
 }
+
+/* ---------- role-play ---------- */
+
+#[tauri::command]
+pub fn list_rp_characters(state: State<'_, AppState>) -> Result<Vec<RpCharacter>, String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::list_rp_characters(&conn)
+}
+
+#[tauri::command]
+pub fn get_rp_character(state: State<'_, AppState>, id: i64) -> Result<RpCharacter, String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::get_rp_character(&conn, id)
+}
+
+#[tauri::command]
+pub fn create_rp_character(
+    state: State<'_, AppState>,
+    input: RpCharacterInput,
+) -> Result<RpCharacter, String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::create_rp_character(&conn, &input)
+}
+
+#[tauri::command]
+pub fn update_rp_character(
+    state: State<'_, AppState>,
+    id: i64,
+    input: RpCharacterInput,
+) -> Result<RpCharacter, String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::update_rp_character(&conn, id, &input)
+}
+
+#[tauri::command]
+pub fn delete_rp_character(state: State<'_, AppState>, id: i64) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::delete_rp_character(&conn, id)
+}
+
+#[tauri::command]
+pub fn get_rp_persona(state: State<'_, AppState>) -> Result<RpPersona, String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::get_rp_persona(&conn)
+}
+
+#[tauri::command]
+pub fn update_rp_persona(
+    state: State<'_, AppState>,
+    name: String,
+    description: String,
+) -> Result<RpPersona, String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::update_rp_persona(&conn, &name, &description)
+}
+
+#[tauri::command]
+pub fn list_rp_sessions(
+    state: State<'_, AppState>,
+    character_id: Option<i64>,
+) -> Result<Vec<RpSession>, String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::list_rp_sessions(&conn, character_id)
+}
+
+#[tauri::command]
+pub fn create_rp_session(
+    state: State<'_, AppState>,
+    character_id: i64,
+    mode: String,
+    settings: Option<RpSessionSettings>,
+) -> Result<RpSession, String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::create_rp_session(&conn, character_id, &mode, settings, None)
+}
+
+#[tauri::command]
+pub fn rename_rp_session(
+    state: State<'_, AppState>,
+    id: i64,
+    title: String,
+) -> Result<RpSession, String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::rename_rp_session(&conn, id, &title)
+}
+
+#[tauri::command]
+pub fn set_rp_session_settings(
+    state: State<'_, AppState>,
+    id: i64,
+    settings: RpSessionSettings,
+) -> Result<RpSession, String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::set_rp_session_settings(&conn, id, &settings)
+}
+
+#[tauri::command]
+pub fn delete_rp_session(state: State<'_, AppState>, id: i64) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::delete_rp_session(&conn, id)
+}
+
+#[tauri::command]
+pub fn list_rp_messages(
+    state: State<'_, AppState>,
+    session_id: i64,
+    limit: Option<i64>,
+) -> Result<Vec<RpMessage>, String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::list_rp_messages(&conn, session_id, limit)
+}
+
+#[tauri::command]
+pub fn edit_rp_message(
+    state: State<'_, AppState>,
+    id: i64,
+    content: String,
+) -> Result<RpMessage, String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::update_rp_message(&conn, id, &content)
+}
+
+#[tauri::command]
+pub fn delete_rp_message(state: State<'_, AppState>, id: i64) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::delete_rp_message(&conn, id)
+}
+
+#[tauri::command]
+pub fn set_rp_swipe(
+    state: State<'_, AppState>,
+    id: i64,
+    index: i64,
+) -> Result<RpMessage, String> {
+    let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+    db::set_rp_swipe(&conn, id, index)
+}
+
+struct RpPrepared {
+    prompt: crate::rp::RpPrompt,
+    base_url: String,
+    api_key: String,
+    model: String,
+    temperature: f64,
+    max_tokens: u32,
+    thinking: String,
+    target_message_id: Option<i64>,
+    session_id: i64,
+    speaker: String,
+}
+
+/// Role-play reply: `action = "send"` adds the user's message and streams a
+/// new reply; `action = "regenerate"` streams another swipe for the latest
+/// assistant message. Messages are only written after a complete reply.
+#[tauri::command]
+pub async fn rp_stream_reply(
+    state: State<'_, AppState>,
+    req: RpReplyRequest,
+    on_event: Channel<StreamEvent>,
+) -> Result<(), String> {
+    if req.request_id.trim().is_empty() {
+        return Err("缺少请求编号".into());
+    }
+
+    let prepared = {
+        let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+        let session = db::get_rp_session(&conn, req.session_id)?;
+        let character = db::get_rp_character(&conn, session.character_id)?;
+        let persona = db::get_rp_persona(&conn)?;
+        let base_url = db::raw_setting(&conn, "llm_base_url").unwrap_or_default();
+        let api_key = db::raw_setting(&conn, "llm_api_key").unwrap_or_default();
+        let model = db::raw_setting(&conn, "llm_model").unwrap_or_default();
+        if api_key.trim().is_empty() || model.trim().is_empty() || base_url.trim().is_empty() {
+            return Err(
+                "还没有配置模型接口。请到「设置 → 模型配置」填写接口地址、API Key 和默认模型。"
+                    .into(),
+            );
+        }
+        let thinking = db::raw_setting(&conn, "llm_thinking").unwrap_or_default();
+
+        let mut target_message_id: Option<i64> = None;
+        match req.action.as_str() {
+            "send" => {
+                let content = req.content.clone().unwrap_or_default();
+                if content.trim().is_empty() {
+                    return Err("消息不能为空".into());
+                }
+                db::add_rp_user_message(&conn, session.id, &content, &persona.name)?;
+            }
+            "regenerate" => {
+                let mid = req
+                    .message_id
+                    .ok_or_else(|| "缺少要重新生成的消息".to_string())?;
+                let history = db::list_rp_messages(&conn, session.id, None)?;
+                let last = history
+                    .last()
+                    .ok_or_else(|| "没有可重新生成的消息".to_string())?;
+                if last.id != mid {
+                    return Err("只能重新生成最新的一条回复".into());
+                }
+                if last.role != "assistant" {
+                    return Err("只能重新生成角色回复".into());
+                }
+                if !history.iter().any(|m| m.role == "user") {
+                    return Err("开场白不能重新生成，请直接编辑或发送消息".into());
+                }
+                target_message_id = Some(mid);
+            }
+            _ => return Err("未知操作".into()),
+        }
+
+        let mut messages = db::list_rp_messages(&conn, session.id, None)?;
+        if let Some(mid) = target_message_id {
+            messages.retain(|m| m.id != mid);
+        }
+        let prompt = crate::rp::build_prompt(
+            &character,
+            &persona,
+            &session,
+            &messages,
+            &session.settings,
+        );
+        RpPrepared {
+            prompt,
+            base_url,
+            api_key,
+            model,
+            temperature: session.settings.temperature,
+            max_tokens: session.settings.max_tokens.max(64),
+            thinking,
+            target_message_id,
+            session_id: session.id,
+            speaker: character.name.clone(),
+        }
+    };
+
+    let _ = on_event.send(StreamEvent::RpStats {
+        kept: prepared.prompt.kept,
+        dropped: prepared.prompt.dropped,
+        chars: prepared.prompt.used_chars,
+    });
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut streams = state
+            .streams
+            .lock()
+            .map_err(|_| "流状态被占用".to_string())?;
+        streams.insert(req.request_id.clone(), cancel.clone());
+    }
+
+    let outcome = llm::stream_chat_messages(
+        &state.http,
+        &prepared.base_url,
+        &prepared.api_key,
+        &prepared.model,
+        &prepared.prompt.messages,
+        Some(prepared.temperature),
+        prepared.max_tokens,
+        &prepared.thinking,
+        cancel,
+        &on_event,
+    )
+    .await;
+
+    if let Ok(mut streams) = state.streams.lock() {
+        streams.remove(&req.request_id);
+    }
+
+    if let llm::StreamOutcome::Done(text) = outcome {
+        if text.trim().is_empty() {
+            let _ = on_event.send(StreamEvent::Error {
+                message: "模型没有返回内容，请重试".into(),
+            });
+        } else {
+            let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+            match prepared.target_message_id {
+                Some(mid) => {
+                    db::append_rp_swipe(&conn, mid, &text)?;
+                }
+                None => {
+                    db::add_rp_assistant_message(
+                        &conn,
+                        prepared.session_id,
+                        &prepared.speaker,
+                        &text,
+                    )?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Generate a role-play character draft from a free-form description.
+/// Streams progress events; resolves with the parsed draft so the editor can
+/// be prefilled. Nothing is saved to the database here.
+#[tauri::command]
+pub async fn rp_generate_character(
+    state: State<'_, AppState>,
+    request_id: String,
+    prompt: String,
+    on_event: Channel<StreamEvent>,
+) -> Result<RpCharacterInput, String> {
+    if request_id.trim().is_empty() {
+        return Err("缺少请求编号".into());
+    }
+    let prompt = prompt.trim().to_string();
+    if prompt.is_empty() {
+        return Err("请先描述你想要的角色".into());
+    }
+    if prompt.chars().count() > 4000 {
+        return Err("角色描述最多 4000 字".into());
+    }
+    let (base_url, api_key, model, temperature, max_tokens, thinking) = {
+        let conn = state.db.lock().map_err(|_| "数据库被占用".to_string())?;
+        let app = db::load_app_settings(&conn)?;
+        let base_url = db::raw_setting(&conn, "llm_base_url").unwrap_or_default();
+        let api_key = db::raw_setting(&conn, "llm_api_key").unwrap_or_default();
+        let model = db::raw_setting(&conn, "llm_model").unwrap_or_default();
+        if base_url.trim().is_empty() || api_key.trim().is_empty() || model.trim().is_empty() {
+            return Err(
+                "还没有配置模型接口。请到「设置 → 模型配置」填写接口地址、API Key 和默认模型。"
+                    .into(),
+            );
+        }
+        (
+            base_url,
+            api_key,
+            model,
+            app.llm_temperature.clamp(0.7, 1.0),
+            app.llm_max_tokens.clamp(2048, 4096),
+            app.llm_thinking,
+        )
+    };
+    let messages = crate::rp::build_generation_messages(&prompt);
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut streams = state
+            .streams
+            .lock()
+            .map_err(|_| "流状态被占用".to_string())?;
+        streams.insert(request_id.clone(), cancel.clone());
+    }
+    let outcome = llm::stream_chat_messages(
+        &state.http,
+        &base_url,
+        &api_key,
+        &model,
+        &messages,
+        Some(temperature),
+        max_tokens,
+        &thinking,
+        cancel,
+        &on_event,
+    )
+    .await;
+    if let Ok(mut streams) = state.streams.lock() {
+        streams.remove(&request_id);
+    }
+    match outcome {
+        llm::StreamOutcome::Done(text) => crate::rp::parse_generated_character(&text),
+        llm::StreamOutcome::Cancelled => Err("cancelled".into()),
+        llm::StreamOutcome::Error(message) => Err(message),
+    }
+}

@@ -116,6 +116,126 @@ pub struct ContextItem {
     pub text: String,
 }
 
+/// One chat message sent to an OpenAI-compatible endpoint.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct ChatMessage {
+    pub role: String,
+    pub content: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RpSessionSettings {
+    pub temperature: f64,
+    pub max_tokens: u32,
+    pub context_chars: u32,
+}
+
+impl Default for RpSessionSettings {
+    fn default() -> Self {
+        Self {
+            temperature: 0.85,
+            max_tokens: 2048,
+            context_chars: 8000,
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize, Clone, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RpCharacterInput {
+    pub name: String,
+    pub tagline: String,
+    pub avatar: String,
+    pub description: String,
+    pub personality: String,
+    pub scenario: String,
+    pub first_mes: String,
+    pub first_mes_third: String,
+    pub alternate_greetings: Vec<String>,
+    pub mes_example: String,
+    pub system_prompt: String,
+    pub post_history_instructions: String,
+    pub tags: Vec<String>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct RpCharacter {
+    pub id: i64,
+    pub name: String,
+    pub tagline: String,
+    pub avatar: String,
+    pub description: String,
+    pub personality: String,
+    pub scenario: String,
+    pub first_mes: String,
+    pub first_mes_third: String,
+    pub alternate_greetings: Vec<String>,
+    pub mes_example: String,
+    pub system_prompt: String,
+    pub post_history_instructions: String,
+    pub tags: Vec<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct RpPersona {
+    pub id: i64,
+    pub name: String,
+    pub description: String,
+    pub is_default: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct RpSession {
+    pub id: i64,
+    pub character_id: i64,
+    pub persona_id: Option<i64>,
+    pub title: String,
+    /// "first" | "third"
+    pub mode: String,
+    pub project_id: Option<i64>,
+    pub settings: RpSessionSettings,
+    pub message_count: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub last_message_at: i64,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct RpMessage {
+    pub id: i64,
+    pub session_id: i64,
+    pub seq: i64,
+    pub role: String,
+    pub speaker: String,
+    pub content: String,
+    pub swipes: Vec<String>,
+    pub active_swipe: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct RpReplyRequest {
+    pub request_id: String,
+    pub session_id: i64,
+    /// "send" | "regenerate"
+    pub action: String,
+    #[serde(default)]
+    pub content: Option<String>,
+    #[serde(default)]
+    pub message_id: Option<i64>,
+}
+
 #[derive(Serialize, Clone)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum StreamEvent {
@@ -125,4 +245,10 @@ pub enum StreamEvent {
     Done { text: String },
     Error { message: String },
     Cancelled,
+    /// Statistics for the role-play prompt that was actually sent.
+    RpStats {
+        kept: usize,
+        dropped: usize,
+        chars: usize,
+    },
 }

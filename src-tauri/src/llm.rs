@@ -5,7 +5,7 @@ use futures_util::StreamExt;
 use serde_json::{json, Value};
 use tauri::ipc::Channel;
 
-use crate::models::StreamEvent;
+use crate::models::{ChatMessage, StreamEvent};
 
 /// Build the chat completions endpoint from a user-supplied base URL.
 /// Accepts both `https://host` and `https://host/v1` style base URLs.
@@ -257,6 +257,38 @@ pub async fn test_model(
     Ok(())
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum StreamOutcome {
+    Done(String),
+    Cancelled,
+    Error(String),
+}
+
+/// Build an OpenAI-compatible streaming request body for any message list.
+pub fn build_payload(
+    model: &str,
+    messages: &[ChatMessage],
+    temperature: Option<f64>,
+    max_tokens: u32,
+) -> Value {
+    let msgs: Vec<Value> = messages
+        .iter()
+        .map(|m| json!({ "role": m.role, "content": m.content }))
+        .collect();
+    let mut payload = json!({
+        "model": model,
+        "messages": msgs,
+        "stream": true,
+        "max_tokens": max_tokens
+    });
+    if let Some(t) = temperature {
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("temperature".to_string(), json!(t));
+        }
+    }
+    payload
+}
+
 /// Stream a chat completion from an OpenAI-compatible endpoint and forward
 /// SSE deltas over the Tauri channel. All failures are reported through an
 /// `Error` event so the frontend has a single handling path.
@@ -273,30 +305,56 @@ pub async fn stream_chat(
     thinking: &str,
     cancel: Arc<AtomicBool>,
     channel: &Channel<StreamEvent>,
-) {
+) -> StreamOutcome {
+    let messages = vec![
+        ChatMessage {
+            role: "system".into(),
+            content: system.to_string(),
+        },
+        ChatMessage {
+            role: "user".into(),
+            content: user.to_string(),
+        },
+    ];
+    stream_chat_messages(
+        http,
+        base_url,
+        api_key,
+        model,
+        &messages,
+        temperature,
+        max_tokens,
+        thinking,
+        cancel,
+        channel,
+    )
+    .await
+}
+
+/// Multi-turn variant used by role-play: sends the full message list as-is.
+#[allow(clippy::too_many_arguments)]
+pub async fn stream_chat_messages(
+    http: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    messages: &[ChatMessage],
+    temperature: Option<f64>,
+    max_tokens: u32,
+    thinking: &str,
+    cancel: Arc<AtomicBool>,
+    channel: &Channel<StreamEvent>,
+) -> StreamOutcome {
     let emit = |e: StreamEvent| {
         let _ = channel.send(e);
     };
 
     if cancel.load(Ordering::Relaxed) {
         emit(StreamEvent::Cancelled);
-        return;
+        return StreamOutcome::Cancelled;
     }
 
-    let mut payload = json!({
-        "model": model,
-        "messages": [
-            { "role": "system", "content": system },
-            { "role": "user", "content": user }
-        ],
-        "stream": true,
-        "max_tokens": max_tokens
-    });
-    if let Some(t) = temperature {
-        if let Some(obj) = payload.as_object_mut() {
-            obj.insert("temperature".to_string(), json!(t));
-        }
-    }
+    let payload = build_payload(model, messages, temperature, max_tokens);
 
     let resp = match post_with_thinking(
         http,
@@ -311,14 +369,17 @@ pub async fn stream_chat(
     {
         Ok(r) => r,
         Err((None, msg)) => {
-            emit(StreamEvent::Error { message: msg });
-            return;
+            emit(StreamEvent::Error {
+                message: msg.clone(),
+            });
+            return StreamOutcome::Error(msg);
         }
         Err((Some(status), body)) => {
+            let message = http_error_message(status, &body, 300);
             emit(StreamEvent::Error {
-                message: http_error_message(status, &body, 300),
+                message: message.clone(),
             });
-            return;
+            return StreamOutcome::Error(message);
         }
     };
 
@@ -331,15 +392,16 @@ pub async fn stream_chat(
     while let Some(item) = stream.next().await {
         if cancel.load(Ordering::Relaxed) {
             emit(StreamEvent::Cancelled);
-            return;
+            return StreamOutcome::Cancelled;
         }
         let chunk = match item {
             Ok(c) => c,
             Err(e) => {
+                let message = format!("读取流失败：{e}");
                 emit(StreamEvent::Error {
-                    message: format!("读取流失败：{e}"),
+                    message: message.clone(),
                 });
-                return;
+                return StreamOutcome::Error(message);
             }
         };
         buf.extend_from_slice(&chunk);
@@ -363,13 +425,15 @@ pub async fn stream_chat(
                 continue;
             };
             if let Some(err) = v.get("error") {
-                let msg = err
+                let message = err
                     .get("message")
                     .and_then(|m| m.as_str())
                     .unwrap_or("接口返回错误")
                     .to_string();
-                emit(StreamEvent::Error { message: msg });
-                return;
+                emit(StreamEvent::Error {
+                    message: message.clone(),
+                });
+                return StreamOutcome::Error(message);
             }
             let Some(delta) = v.pointer("/choices/0/delta") else {
                 continue;
@@ -396,9 +460,10 @@ pub async fn stream_chat(
 
     if cancel.load(Ordering::Relaxed) {
         emit(StreamEvent::Cancelled);
-        return;
+        return StreamOutcome::Cancelled;
     }
-    emit(StreamEvent::Done { text: full });
+    emit(StreamEvent::Done { text: full.clone() });
+    StreamOutcome::Done(full)
 }
 
 #[cfg(test)]

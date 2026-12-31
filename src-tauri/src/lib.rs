@@ -3,6 +3,7 @@ mod context;
 mod db;
 mod llm;
 mod models;
+mod rp;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -70,6 +71,24 @@ pub fn run() {
             commands::backup_db,
             commands::stream_draft,
             commands::cancel_stream,
+            commands::list_rp_characters,
+            commands::get_rp_character,
+            commands::create_rp_character,
+            commands::update_rp_character,
+            commands::delete_rp_character,
+            commands::get_rp_persona,
+            commands::update_rp_persona,
+            commands::list_rp_sessions,
+            commands::create_rp_session,
+            commands::rename_rp_session,
+            commands::set_rp_session_settings,
+            commands::delete_rp_session,
+            commands::list_rp_messages,
+            commands::edit_rp_message,
+            commands::delete_rp_message,
+            commands::set_rp_swipe,
+            commands::rp_stream_reply,
+            commands::rp_generate_character,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

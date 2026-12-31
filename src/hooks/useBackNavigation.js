@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { exit, onBackButtonPress } from '@tauri-apps/api/app';
 import { useAppStore } from '../store/appStore';
+import { useRpStore } from '../store/rpStore';
 import { closeDialog, toast, useUiStore } from '../store/uiStore';
 
 // 与 toast 展示时长接近：第一次侧滑提示后，在此窗口内再次侧滑即退出
@@ -17,6 +18,23 @@ export async function handleBackPress() {
   if (useUiStore.getState().dialog) {
     lastBackAt = 0;
     closeDialog();
+    return;
+  }
+
+  const rp = useRpStore.getState();
+  if (rp.ai.open) {
+    lastBackAt = 0;
+    rp.closeAiGenerate();
+    return;
+  }
+  if (rp.editor.open) {
+    lastBackAt = 0;
+    rp.closeEditor();
+    return;
+  }
+  if (rp.chatOpen) {
+    lastBackAt = 0;
+    rp.closeChat();
     return;
   }
 
@@ -50,6 +68,12 @@ export async function handleBackPress() {
     } finally {
       handling = false;
     }
+    return;
+  }
+
+  if (app.homeTab === 'rp') {
+    lastBackAt = 0;
+    app.setHomeTab('novels');
     return;
   }
 

@@ -933,3 +933,407 @@ body {
   overflow: hidden; text-overflow: ellipsis;
 }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+/* ---------- 角色扮演：角色列表 ---------- */
+#rpRoleList { padding-bottom: 24px; }
+.rp-list-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 12px 18px 4px; font-size: 11.5px; color: var(--ink-3);
+}
+.rp-import-btn {
+  border: 1px solid var(--line); background: transparent; color: var(--ink-2);
+  font-size: 11.5px; padding: 5px 11px; border-radius: 14px; cursor: pointer;
+  font-family: inherit; white-space: nowrap; flex-shrink: 0;
+}
+.rp-import-btn:active { background: var(--paper-2); }
+.rp-empty {
+  text-align: center; color: var(--ink-3); padding: 66px 26px 20px;
+  font-size: 13px; line-height: 1.9;
+}
+.rp-empty b { display: block; font-size: 15px; color: var(--ink-2); font-weight: 600; margin-bottom: 6px; }
+.rp-char-list { padding: 10px 16px 30px; display: flex; flex-direction: column; gap: 12px; }
+.rp-char-card {
+  display: flex; gap: 14px; align-items: flex-start;
+  background: #fff; border: 1px solid rgba(35,34,32,.06); border-radius: 16px;
+  padding: 14px; box-shadow: 0 1px 2px rgba(35,34,32,.03);
+  cursor: pointer; transition: transform .12s, box-shadow .15s;
+}
+.rp-char-card:active { transform: scale(.985); box-shadow: none; }
+.rp-avatar {
+  width: 46px; height: 46px; border-radius: 50%; flex-shrink: 0;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--cinnabar-bg); color: var(--cinnabar);
+  font-family: "Noto Serif SC", "Songti SC", serif; font-size: 18px; font-weight: 700;
+  border: 1px solid rgba(180, 67, 46, .18);
+}
+.rp-avatar.sm { width: 30px; height: 30px; font-size: 12.5px; margin-top: 2px; }
+.rp-char-info { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.rp-char-t-row { display: flex; align-items: flex-start; gap: 6px; }
+.rp-char-name {
+  flex: 1; min-width: 0; font-family: "Noto Serif SC", "Songti SC", serif;
+  font-size: 17px; font-weight: 700; color: var(--ink); letter-spacing: .5px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.rp-char-more {
+  width: 28px; height: 28px; margin: -4px -6px 0 0; flex-shrink: 0;
+  border: none; background: transparent; color: var(--ink-3);
+  font-size: 18px; line-height: 1; cursor: pointer; border-radius: 8px;
+  display: flex; align-items: center; justify-content: center;
+}
+.rp-char-more:active { background: var(--paper-2); }
+.rp-char-tagline { font-size: 12px; color: var(--ink-2); margin-top: 2px; line-height: 1.5; }
+.rp-char-desc {
+  font-size: 12.5px; color: var(--ink-3); line-height: 1.65; margin-top: 6px;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.rp-char-meta {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  margin-top: 9px; font-size: 11px; color: var(--ink-3);
+}
+.rp-mode-badge {
+  display: inline-flex; align-items: center; font-size: 10.5px; font-weight: 600;
+  line-height: 1; padding: 3px 7px; border-radius: 10px; white-space: nowrap;
+}
+.rp-mode-badge.first { background: var(--cinnabar-bg); color: var(--cinnabar); }
+.rp-mode-badge.third { background: #e9efee; color: var(--indigo); }
+
+/* ---------- 角色扮演：角色编辑 ---------- */
+.rp-editor {
+  position: absolute; inset: 0; z-index: 50; background: var(--paper);
+  display: flex; flex-direction: column; color: var(--ink);
+}
+.rp-editor-top {
+  display: flex; align-items: center; gap: 10px; flex-shrink: 0;
+  padding: 10px 14px 12px; border-bottom: 1px solid var(--line); background: var(--paper);
+}
+.rp-editor-back {
+  border: none; background: transparent; color: var(--ink-2); font-size: 13px;
+  padding: 8px 8px 8px 0; cursor: pointer; font-family: inherit; min-width: 64px; text-align: left;
+}
+.rp-editor-title {
+  flex: 1; text-align: center; font-family: "Noto Serif SC", "Songti SC", serif;
+  font-size: 16px; font-weight: 700; color: var(--ink);
+}
+.rp-editor-save {
+  border: none; background: var(--ink); color: #fff; font-size: 12.5px; font-weight: 600;
+  padding: 8px 14px; border-radius: 16px; cursor: pointer; font-family: inherit; white-space: nowrap;
+}
+.rp-editor-save:disabled { opacity: .5; }
+.rp-editor-body { flex: 1; overflow-y: auto; padding: 16px 18px 44px; }
+.rp-field { margin-bottom: 16px; }
+.rp-field-label {
+  font-size: 12px; color: var(--ink-3); margin-bottom: 7px; line-height: 1.4;
+  display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap;
+}
+.rp-field-label span { font-size: 11px; opacity: .8; }
+.rp-field input, .rp-field textarea {
+  width: 100%; border: 1px solid var(--line); border-radius: 12px;
+  padding: 11px 12px; font-size: 14px; font-family: inherit; color: var(--ink);
+  background: #fff; outline: none; resize: none; line-height: 1.6; display: block;
+  transition: border-color .15s;
+}
+.rp-field input:focus, .rp-field textarea:focus { border-color: var(--cinnabar); }
+.rp-field-row { display: flex; gap: 10px; }
+.rp-field-row .rp-field { flex: 1; min-width: 0; }
+.rp-editor-tip {
+  font-size: 11.5px; color: var(--ink-3); line-height: 1.75;
+  background: var(--paper-2); border-radius: 10px; padding: 10px 12px; margin-bottom: 16px;
+}
+.rp-editor-tip code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px;
+  color: var(--ink-2); background: #fff; border: 1px solid var(--line);
+  border-radius: 4px; padding: 1px 4px;
+}
+.rp-adv {
+  border: 1px solid var(--line); border-radius: 12px; padding: 0 12px;
+  background: #fff; margin-bottom: 16px;
+}
+.rp-adv summary {
+  padding: 12px 0; font-size: 13px; color: var(--ink-2); cursor: pointer;
+  list-style: none; display: flex; align-items: center; justify-content: space-between;
+}
+.rp-adv summary::-webkit-details-marker { display: none; }
+.rp-adv summary::after { content: '＋'; color: var(--ink-3); font-size: 14px; }
+.rp-adv[open] summary::after { content: '－'; }
+.rp-adv[open] { padding-bottom: 4px; }
+.rp-adv .rp-field { margin-top: 4px; }
+.rp-editor-del {
+  display: block; width: 100%; margin-top: 8px; padding: 13px 0;
+  border: none; border-radius: 12px; background: var(--cinnabar-bg); color: var(--cinnabar);
+  font-size: 14px; font-weight: 600; font-family: inherit; cursor: pointer;
+}
+.rp-editor-del:active { opacity: .8; }
+
+/* ---------- 角色扮演：对话页 ---------- */
+.rp-chat-screen {
+  position: absolute; inset: 0; z-index: 40; background: var(--paper);
+  display: flex; flex-direction: column; color: var(--ink);
+}
+.rp-chat-top {
+  display: flex; align-items: center; gap: 4px; flex-shrink: 0;
+  padding: 8px 8px 10px; border-bottom: 1px solid var(--line); background: var(--paper);
+}
+.rp-top-btn {
+  width: 38px; height: 38px; border: none; background: transparent; color: var(--ink-2);
+  font-size: 22px; line-height: 1; cursor: pointer; border-radius: 12px; flex-shrink: 0;
+  display: flex; align-items: center; justify-content: center;
+}
+.rp-top-btn:active { background: var(--paper-2); }
+.rp-top-title {
+  flex: 1; min-width: 0; border: none; background: transparent; text-align: left;
+  cursor: pointer; font-family: inherit; padding: 2px 4px; border-radius: 10px;
+  display: flex; flex-direction: column; gap: 3px;
+}
+.rp-top-title:active { background: var(--paper-2); }
+.rp-top-name {
+  font-family: "Noto Serif SC", "Songti SC", serif; font-size: 16px; font-weight: 700;
+  color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.rp-top-subline { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.rp-top-session {
+  font-size: 11.5px; color: var(--ink-3); white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rp-stats {
+  flex-shrink: 0; padding: 6px 16px; font-size: 11px; color: var(--ink-3);
+  background: var(--paper-2); border-bottom: 1px solid var(--line); line-height: 1.5;
+}
+.rp-stats.warn { color: var(--cinnabar); background: var(--cinnabar-bg); }
+.rp-chat-body {
+  flex: 1; overflow-y: auto; overflow-x: hidden; padding: 14px 14px 8px;
+  scrollbar-width: none;
+}
+.rp-chat-body::-webkit-scrollbar { display: none; }
+.rp-chat-inner {
+  display: flex; flex-direction: column; gap: 14px;
+  max-width: 760px; margin: 0 auto; width: 100%;
+}
+.rp-chat-loading { text-align: center; color: var(--ink-3); font-size: 12px; padding: 40px 0; }
+.rp-chat-empty {
+  text-align: center; padding: 64px 20px 20px;
+  display: flex; flex-direction: column; align-items: center;
+}
+.rp-empty-avatar {
+  width: 64px; height: 64px; border-radius: 50%;
+  background: var(--cinnabar-bg); color: var(--cinnabar);
+  display: flex; align-items: center; justify-content: center;
+  font-family: "Noto Serif SC", "Songti SC", serif; font-size: 26px; font-weight: 700;
+  border: 1px solid rgba(180, 67, 46, .18); margin-bottom: 14px;
+}
+.rp-empty-name { font-family: "Noto Serif SC", "Songti SC", serif; font-size: 20px; font-weight: 700; letter-spacing: 1px; }
+.rp-empty-tag { font-size: 12.5px; color: var(--ink-3); margin-top: 4px; }
+.rp-empty-hint { font-size: 13px; color: var(--ink-2); line-height: 1.8; margin-top: 16px; max-width: 280px; }
+
+.rp-msg { display: flex; gap: 8px; align-items: flex-start; max-width: 100%; }
+.rp-msg.user { justify-content: flex-end; }
+.rp-msg-main { min-width: 0; max-width: 84%; display: flex; flex-direction: column; }
+.rp-msg-main.user { align-items: flex-end; max-width: 82%; }
+.rp-msg-name { font-size: 11.5px; color: var(--ink-3); margin-bottom: 4px; padding-left: 2px; }
+.rp-bubble-char {
+  background: #fff; border: 1px solid var(--line); border-radius: 4px 16px 16px 16px;
+  padding: 10px 13px; font-size: 14.5px; line-height: 1.85; color: var(--ink);
+  white-space: pre-wrap; word-break: break-word;
+}
+.rp-bubble-user {
+  background: var(--cinnabar-bg); border: 1px solid rgba(180, 67, 46, .14); color: var(--ink);
+  border-radius: 16px 4px 16px 16px; padding: 10px 13px; font-size: 14.5px; line-height: 1.8;
+  white-space: pre-wrap; word-break: break-word;
+}
+.rp-msg.third { flex-direction: column; align-items: stretch; gap: 0; padding: 2px 6px; }
+.rp-msg.third .rp-msg-name { margin-bottom: 4px; padding-left: 0; }
+.rp-prose {
+  font-family: "Noto Serif SC", "Songti SC", "SimSun", Georgia, serif;
+  font-size: 15.5px; line-height: 1.95; color: var(--ink);
+  white-space: pre-wrap; word-break: break-word;
+}
+.rp-msg.user.third { align-items: flex-end; }
+.rp-user3 {
+  max-width: 86%; background: var(--cinnabar-bg); border: 1px solid rgba(180, 67, 46, .14);
+  border-radius: 14px 14px 4px 14px; padding: 9px 13px;
+}
+.rp-user3-label { font-size: 11px; color: var(--cinnabar); margin-bottom: 3px; font-weight: 600; letter-spacing: .5px; }
+.rp-user3-text { font-size: 14px; line-height: 1.75; color: var(--ink); white-space: pre-wrap; word-break: break-word; }
+.rp-writing { color: var(--ink-3); font-size: 12.5px; }
+.rp-msg-status { font-size: 11px; color: var(--ink-3); margin-top: 4px; padding-left: 2px; }
+.rp-msg-actions { display: flex; gap: 12px; margin-top: 6px; padding-left: 2px; flex-wrap: wrap; }
+.rp-msg-actions button {
+  border: none; background: transparent; padding: 2px 0; font-family: inherit;
+  font-size: 11.5px; color: var(--ink-3); cursor: pointer;
+}
+.rp-msg-actions button:active { color: var(--ink-2); }
+.rp-msg-actions button:disabled { opacity: .35; cursor: default; }
+.rp-msg-actions button.danger { color: var(--cinnabar); font-weight: 600; }
+.rp-swipes { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 11.5px; color: var(--ink-3); }
+.rp-swipes button {
+  width: 24px; height: 22px; border: 1px solid var(--line); background: #fff;
+  border-radius: 8px; color: var(--ink-2); font-size: 14px; line-height: 1; cursor: pointer;
+  display: flex; align-items: center; justify-content: center; padding: 0;
+}
+.rp-swipes button:disabled { opacity: .35; cursor: default; }
+.rp-swipes span { min-width: 30px; text-align: center; }
+.rp-edit-box { width: 100%; min-width: 200px; display: flex; flex-direction: column; gap: 8px; }
+.rp-edit-box textarea {
+  width: 100%; border: 1px solid var(--cinnabar); border-radius: 12px;
+  padding: 10px 12px; font-size: 14px; line-height: 1.75; font-family: inherit;
+  color: var(--ink); background: #fff; outline: none; resize: vertical; min-height: 90px;
+}
+.rp-edit-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.rp-edit-actions button {
+  border: none; border-radius: 10px; padding: 7px 14px; font-size: 12.5px;
+  font-family: inherit; cursor: pointer; background: var(--paper-2); color: var(--ink-2);
+}
+.rp-edit-actions button.primary { background: var(--ink); color: #fff; }
+
+.rp-chat-footer {
+  flex-shrink: 0; border-top: 1px solid var(--line); background: var(--paper);
+  padding: 8px 12px calc(10px + env(safe-area-inset-bottom, 0px));
+}
+.rp-error-bar {
+  display: flex; align-items: center; gap: 8px; justify-content: space-between;
+  background: var(--cinnabar-bg); color: var(--cinnabar); border-radius: 12px;
+  padding: 8px 11px; font-size: 12px; line-height: 1.5; margin-bottom: 8px;
+}
+.rp-error-bar span { flex: 1; min-width: 0; word-break: break-word; }
+.rp-error-bar button {
+  border: none; background: transparent; color: var(--cinnabar); font-size: 12px;
+  font-weight: 600; font-family: inherit; cursor: pointer; flex-shrink: 0; padding: 2px 0 2px 6px;
+}
+.rp-composer {
+  display: flex; align-items: flex-end; gap: 8px; background: #fff;
+  border: 1px solid var(--line); border-radius: 20px; padding: 6px 6px 6px 14px;
+}
+.rp-composer textarea {
+  flex: 1; border: none; background: transparent; outline: none; resize: none;
+  font-family: inherit; font-size: 14px; line-height: 1.6; color: var(--ink);
+  padding: 6px 0; max-height: 120px; min-height: 24px; scrollbar-width: none;
+}
+.rp-composer textarea::-webkit-scrollbar { display: none; }
+.rp-composer textarea::placeholder { color: var(--ink-3); }
+.rp-send {
+  flex-shrink: 0; height: 36px; padding: 0 15px; border-radius: 18px; border: none;
+  background: var(--ink); color: #fff; font-size: 13px; font-weight: 600;
+  font-family: inherit; cursor: pointer; transition: opacity .15s, transform .1s;
+}
+.rp-send:active { transform: scale(.96); }
+.rp-send:disabled { opacity: .35; cursor: default; }
+.rp-send.stop { background: var(--cinnabar); }
+.rp-input-hint { font-size: 11px; color: var(--ink-3); padding: 6px 6px 0; line-height: 1.5; }
+
+/* ---------- 角色扮演：弹窗内容 ---------- */
+.rp-menu { display: flex; flex-direction: column; gap: 8px; }
+.rp-menu-item {
+  width: 100%; border: none; background: var(--paper); border-radius: 12px;
+  padding: 11px 13px; text-align: left; font-family: inherit; font-size: 14px;
+  color: var(--ink); cursor: pointer; display: flex; flex-direction: column; gap: 3px;
+}
+.rp-menu-item:active { background: var(--paper-2); }
+.rp-menu-item span { font-size: 11.5px; color: var(--ink-3); line-height: 1.5; }
+.rp-menu-item.danger { color: var(--cinnabar); }
+.rp-mode-options { display: flex; flex-direction: column; gap: 10px; }
+.rp-mode-card {
+  width: 100%; text-align: left; border: 1px solid var(--line); background: var(--paper);
+  border-radius: 16px; padding: 13px 14px; cursor: pointer; font-family: inherit;
+  color: var(--ink); display: flex; flex-direction: column; gap: 6px;
+  transition: border-color .15s, transform .1s;
+}
+.rp-mode-card:active { transform: scale(.99); }
+.rp-mode-card:disabled { opacity: .6; }
+.rp-mode-card.third { background: rgba(61, 90, 91, .06); border-color: rgba(61, 90, 91, .2); }
+.rp-mode-title { font-size: 15px; font-weight: 700; font-family: "Noto Serif SC", "Songti SC", serif; }
+.rp-mode-desc { font-size: 12.5px; color: var(--ink-2); line-height: 1.6; }
+.rp-mode-eg { font-size: 11.5px; color: var(--ink-3); line-height: 1.6; border-left: 2px solid var(--line); padding-left: 8px; }
+.rp-mode-go { font-size: 12px; font-weight: 600; color: var(--cinnabar); margin-top: 2px; }
+.rp-mode-card.third .rp-mode-go { color: var(--indigo); }
+.rp-session-list { display: flex; flex-direction: column; gap: 8px; max-height: 46vh; overflow-y: auto; margin: 0 -4px; padding: 0 4px; }
+.rp-session-row {
+  display: flex; align-items: center; gap: 8px; background: var(--paper);
+  border: 1px solid transparent; border-radius: 12px; padding: 8px 10px;
+}
+.rp-session-row.on { border-color: rgba(180, 67, 46, .35); background: var(--cinnabar-bg); }
+.rp-session-main {
+  flex: 1; min-width: 0; border: none; background: transparent; text-align: left;
+  font-family: inherit; cursor: pointer; padding: 0 0 0 2px;
+  display: flex; flex-direction: column; gap: 5px; color: var(--ink);
+}
+.rp-session-title { font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rp-session-meta { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--ink-3); flex-wrap: wrap; }
+.rp-session-del {
+  border: none; background: transparent; color: var(--ink-3); font-size: 11.5px;
+  cursor: pointer; padding: 4px 2px; flex-shrink: 0; font-family: inherit;
+}
+.rp-session-del-confirm { display: flex; flex-direction: column; gap: 4px; flex-shrink: 0; }
+.rp-session-del-confirm button {
+  border: none; background: var(--paper-2); color: var(--ink-2); font-size: 11px;
+  padding: 4px 8px; border-radius: 8px; cursor: pointer; font-family: inherit;
+}
+.rp-session-del-confirm button.danger { background: var(--cinnabar); color: #fff; font-weight: 600; }
+.rp-form-section {
+  font-size: 11px; font-weight: 700; color: var(--ink-3); letter-spacing: 1px;
+  margin: 4px 0 10px;
+}
+
+/* ---------- 角色扮演：首页「新建角色」GlassSelect（紧凑） ---------- */
+.rp-new-select { width: auto; flex-shrink: 0; gap: 0; align-items: flex-end; }
+.rp-new-select > div:first-child {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+  overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+}
+.rp-new-select [data-glass-host] {
+  height: 38px; padding: 0 12px 0 14px; gap: 6px;
+  font-size: 13px; font-weight: 600; white-space: nowrap;
+}
+
+/* ---------- 角色扮演：AI 生成角色 ---------- */
+.rp-ai-page {
+  position: absolute; inset: 0; z-index: 50; background: var(--paper);
+  display: flex; flex-direction: column; color: var(--ink);
+}
+.rp-ai-head-spacer { width: 64px; flex-shrink: 0; }
+.rp-ai-body { flex: 1; overflow-y: auto; padding: 16px 18px 44px; }
+.rp-ai-intro {
+  font-size: 12.5px; color: var(--ink-2); line-height: 1.75; margin-bottom: 14px;
+}
+.rp-ai-textarea {
+  width: 100%; min-height: 168px; border: 1px solid var(--line); border-radius: 14px;
+  padding: 12px 13px; font-size: 14px; line-height: 1.75; font-family: inherit;
+  color: var(--ink); background: #fff; outline: none; resize: vertical; display: block;
+  transition: border-color .15s;
+}
+.rp-ai-textarea:focus { border-color: var(--cinnabar); }
+.rp-ai-textarea::placeholder { color: var(--ink-3); }
+.rp-ai-textarea:disabled { opacity: .7; }
+.rp-ai-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.rp-ai-chip {
+  border: 1px solid var(--line); background: #fff; color: var(--ink-2);
+  font-size: 12px; line-height: 1.4; padding: 7px 11px; border-radius: 16px;
+  cursor: pointer; font-family: inherit; text-align: left; transition: background .15s, border-color .15s;
+}
+.rp-ai-chip:active { background: var(--paper-2); }
+.rp-ai-chip:disabled { opacity: .5; cursor: default; }
+.rp-ai-chip-label { font-size: 11.5px; color: var(--ink-3); margin-top: 16px; }
+.rp-ai-status {
+  display: flex; align-items: center; gap: 8px; margin-top: 14px;
+  font-size: 12.5px; color: var(--ink-2); line-height: 1.6;
+}
+.rp-ai-status .dot {
+  width: 8px; height: 8px; border-radius: 50%; background: var(--cinnabar);
+  animation: pulse 1s infinite; flex-shrink: 0;
+}
+.rp-ai-error {
+  margin-top: 14px; background: var(--cinnabar-bg); color: var(--cinnabar);
+  border-radius: 12px; padding: 10px 12px; font-size: 12.5px; line-height: 1.65;
+  word-break: break-word;
+}
+.rp-ai-actions { margin-top: 20px; display: flex; gap: 10px; }
+.rp-ai-submit {
+  flex: 1; border: none; background: var(--ink); color: #fff; font-family: inherit;
+  font-size: 14px; font-weight: 600; padding: 14px 0; border-radius: 14px; cursor: pointer;
+  transition: opacity .15s, transform .1s;
+}
+.rp-ai-submit:active { transform: scale(.99); }
+.rp-ai-submit:disabled { opacity: .35; cursor: default; }
+.rp-ai-submit.stop { background: var(--cinnabar); }
+.rp-ai-banner {
+  background: #e9efee; color: var(--indigo); border-radius: 12px; padding: 10px 12px;
+  font-size: 12px; line-height: 1.65; margin-bottom: 14px;
+}

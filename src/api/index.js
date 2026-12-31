@@ -59,4 +59,39 @@ export const api = {
     });
   },
   cancelStream: (requestId) => invoke('cancel_stream', { requestId }),
+
+  /* role-play */
+  listRpCharacters: () => invoke('list_rp_characters'),
+  getRpCharacter: (id) => invoke('get_rp_character', { id }),
+  createRpCharacter: (input) => invoke('create_rp_character', { input }),
+  updateRpCharacter: (id, input) => invoke('update_rp_character', { id, input }),
+  deleteRpCharacter: (id) => invoke('delete_rp_character', { id }),
+  getRpPersona: () => invoke('get_rp_persona'),
+  updateRpPersona: (name, description) => invoke('update_rp_persona', { name, description }),
+  listRpSessions: (characterId) =>
+    invoke('list_rp_sessions', { characterId: characterId ?? null }),
+  createRpSession: (characterId, mode) =>
+    invoke('create_rp_session', { characterId, mode, settings: null }),
+  renameRpSession: (id, title) => invoke('rename_rp_session', { id, title }),
+  setRpSessionSettings: (id, settings) => invoke('set_rp_session_settings', { id, settings }),
+  deleteRpSession: (id) => invoke('delete_rp_session', { id }),
+  listRpMessages: (sessionId, limit) =>
+    invoke('list_rp_messages', { sessionId, limit: limit ?? null }),
+  editRpMessage: (id, content) => invoke('edit_rp_message', { id, content }),
+  deleteRpMessage: (id) => invoke('delete_rp_message', { id }),
+  setRpSwipe: (id, index) => invoke('set_rp_swipe', { id, index }),
+  rpStreamReply: (req, onEvent) => {
+    const channel = new Channel();
+    channel.onmessage = onEvent;
+    return invoke('rp_stream_reply', { req, onEvent: channel });
+  },
+  generateRpCharacter: (requestId, prompt, onEvent) => {
+    const channel = new Channel();
+    channel.onmessage = onEvent;
+    return invoke('rp_generate_character', {
+      requestId,
+      prompt,
+      onEvent: channel,
+    });
+  },
 };

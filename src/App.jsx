@@ -15,11 +15,16 @@ import { BottomTabbar } from './features/chapter/BottomTabbar';
 import { DialogHost } from './components/ui/DialogHost';
 import { ToastView } from './components/ui/ToastView';
 import { useBackNavigation } from './hooks/useBackNavigation';
+import { useRpStore } from './store/rpStore';
+import { RpChatPage } from './features/rp/RpChatPage';
+import { RpCharacterEditor } from './features/rp/RpCharacterEditor';
+import { RpAiGenerate } from './features/rp/RpAiGenerate';
 
 export default function App() {
   useBackNavigation();
   const homeView = useAppStore((s) => s.homeView);
   const activeTab = useAppStore((s) => s.activeTab);
+  const rpChatOpen = useRpStore((s) => s.chatOpen);
   const inProject = homeView === 'project';
 
   useEffect(() => {
@@ -58,12 +63,15 @@ export default function App() {
         <OutlinePage />
       </div>
 
-      <BottomTabbar />
+      {!rpChatOpen && <BottomTabbar />}
       <ChapterDrawer />
       <ActionSheet />
       <DraftPanel />
       <OutlineAiPanel />
       {inProject && activeTab === 'page-chapter' && <WriterInput />}
+      <RpChatPage />
+      <RpAiGenerate />
+      <RpCharacterEditor />
       <DialogHost />
       <ToastView />
     </div>
